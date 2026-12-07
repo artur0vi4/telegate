@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TELEGATE — свой MTProxy-шлюз для Telegram</title>
+<meta name="description" content="TELEGATE — форк-выжимка zapret.moe: только телеграм-прокси. Генераторы установки MTProxy-сервера (mtg v2 и не только), секреты FakeTLS, ссылки tg://proxy и гайд 00–12.">
+<style>
+  :root{
+    --bg:#0b0f14; --panel:#10151d; --panel2:#141b25; --border:#1f2733;
+    --text:#dce3ec; --muted:#8a94a6; --accent:#2aabee; --cyan:#22d3ee;
+    --ok:#3fb950; --warn:#d29922;
+    --mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth}
+  body{background:var(--bg);color:var(--text);
+    font:16px/1.6 "Segoe UI",system-ui,-apple-system,"DejaVu Sans",sans-serif;
+    -webkit-text-size-adjust:100%}
+  .wrap{max-width:1060px;margin:0 auto;padding:0 clamp(14px,4vw,28px)}
+  a{color:var(--cyan);text-decoration:none}
+  a:hover{text-decoration:underline}
+
+  /* ---- шапка ---- */
+  header{position:sticky;top:0;z-index:10;background:rgba(11,15,20,.92);
+    backdrop-filter:blur(8px);border-bottom:1px solid var(--border)}
+  .nav{display:flex;align-items:center;gap:16px;flex-wrap:wrap;
+    padding:14px clamp(14px,4vw,28px);max-width:1060px;margin:0 auto}
+  .logo{font-weight:800;font-size:clamp(1.25rem,3vw,1.5rem);letter-spacing:.5px}
+  .logo b{color:var(--accent)}
+  .chip{font:600 11px/1 var(--mono);color:var(--cyan);background:#0c2a33;
+    padding:5px 9px;border-radius:6px;white-space:nowrap}
+  .nav nav{margin-left:auto;display:flex;gap:clamp(10px,2vw,22px);flex-wrap:wrap}
+  .nav nav a{color:var(--muted);font-size:.95rem}
+  .nav nav a:hover{color:var(--text);text-decoration:none}
+
+  /* ---- герой ---- */
+  .hero{padding:clamp(48px,9vw,96px) 0 clamp(36px,6vw,64px);
+    background:radial-gradient(900px 380px at 15% -10%,
+      rgba(42,171,238,.14),transparent 60%),
+      radial-gradient(700px 340px at 95% 0%,rgba(34,211,238,.08),transparent 55%)}
+  .hero h1{font-size:clamp(2.1rem,7vw,4rem);line-height:1.1;letter-spacing:-1px}
+  .hero h1 b{color:var(--accent)}
+  .hero p.sub{color:var(--muted);max-width:640px;margin-top:16px;
+    font-size:clamp(1rem,2.4vw,1.15rem)}
+  .badges{display:flex;gap:8px;flex-wrap:wrap;margin-top:20px}
+  .badges span{font:600 12px/1 var(--mono);color:var(--muted);
+    background:var(--panel);border:1px solid var(--border);
+    padding:7px 10px;border-radius:7px}
+  .cta{display:flex;gap:12px;flex-wrap:wrap;margin-top:28px}
+  .btn{display:inline-block;padding:13px 22px;border-radius:10px;
+    font-weight:700;font-size:1rem;cursor:pointer;border:1px solid var(--border);
+    background:var(--panel2);color:var(--text);transition:.15s}
+  .btn:hover{text-decoration:none;filter:brightness(1.25)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#04121c}
+  .btn.primary:hover{background:#3fbdf1}
+
+  /* ---- секции ---- */
+  section{padding:clamp(36px,6vw,64px) 0;border-top:1px solid var(--border)}
+  h2{font-size:clamp(1.4rem,4vw,2rem);margin-bottom:8px}
+  h2 .k{color:var(--cyan);font:600 .55em var(--mono);display:block;
+    letter-spacing:2px;text-transform:uppercase;margin-bottom:6px}
+  .lead{color:var(--muted);max-width:700px;margin-bottom:28px}
+
+  .grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(250px,1fr))}
+  .card{background:var(--panel);border:1px solid var(--border);
+    border-radius:12px;padding:18px}
+  .card h3{color:var(--accent);font-size:1.02rem;margin-bottom:8px}
+  .card p{color:var(--muted);font-size:.95rem}
+  .step .n{font:800 1.1rem var(--mono);color:var(--cyan);
+    display:inline-block;width:30px;height:30px;line-height:30px;text-align:center;
+    background:#0c2a33;border-radius:8px;margin-bottom:10px}
+
+  /* ---- скриншоты ---- */
+  .shots{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+  .shot{background:linear-gradient(135deg,#0d1520,#111a26);
+    border:1px solid var(--border);border-radius:12px;overflow:hidden}
+  .shot img{display:block;width:100%;max-width:100%;height:auto}
+  .shot figcaption{padding:10px 14px;color:var(--muted);font-size:.9rem;
+    border-top:1px solid var(--border)}
+
+  /* ---- реализации ---- */
+  .impl{display:flex;flex-direction:column;gap:10px}
+  .impl .card{display:flex;gap:14px;align-items:baseline;flex-wrap:wrap}
+  .impl code{font:600 .9rem var(--mono);color:var(--cyan)}
+  .impl .meta{color:var(--muted);font-size:.92rem;flex:1;min-width:220px}
+  .impl .rec{font:600 12px var(--mono);color:var(--ok)}
+
+  .wiki-list{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
+  .wiki-list a{display:block;background:var(--panel);border:1px solid var(--border);
+    border-radius:10px;padding:12px 14px;color:var(--text);font-size:.95rem}
+  .wiki-list a:hover{border-color:var(--accent);text-decoration:none}
+  .wiki-list .num{font:700 .8rem var(--mono);color:var(--cyan);margin-right:8px}
+
+  footer{border-top:1px solid var(--border);padding:28px 0 40px;color:var(--muted);
+    font-size:.9rem}
+  footer .row{display:flex;gap:16px;flex-wrap:wrap;justify-content:space-between}
+  .warnbox{background:#1c1508;border:1px solid #3a2d10;border-radius:10px;
+    padding:14px 16px;color:var(--muted);margin-top:20px;font-size:.92rem}
+  .warnbox b{color:var(--warn)}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="nav">
+    <div class="logo">TELE<b>GATE</b></div>
+    <span class="chip">MTProxy control</span>
+    <nav>
+      <a href="#inside">Что внутри</a>
+      <a href="#shots">Скриншоты</a>
+      <a href="#guide">Гайд</a>
+      <a href="#download">Скачать</a>
+    </nav>
+  </div>
+</header>
+
+<div class="hero">
+  <div class="wrap">
+    <h1>TELE<b>GATE</b> — свой MTProxy-шлюз для Telegram</h1>
+    <p class="sub">Форк-выжимка из экосистемы
+      <a href="https://rzezohmtuo.zapret.moe/Zapret/home">Zapret / zapretgui</a>:
+      оставлен <b style="color:var(--text)">только кусок про телеграм-прокси</b>.
+      Генераторы установки MTProxy-сервера, секреты FakeTLS, конструктор ссылок
+      <code style="font-family:var(--mono);color:var(--cyan)">tg://proxy?…</code>
+      и встроенный гайд 00–12 — в тёмном техно-стиле, на чистой стандартной
+      библиотеке Python.</p>
+    <div class="badges">
+      <span>python 3.8+</span><span>dependencies: none</span>
+      <span>license: MIT</span><span>windows 10+</span>
+    </div>
+    <div class="cta" id="download">
+      <a class="btn primary" href="https://github.com/ВАШ-ЛОГИН/telegate/releases"
+         rel="noopener">⬇ Скачать exe (Releases)</a>
+      <a class="btn" href="https://github.com/ВАШ-ЛОГИН/telegate"
+         rel="noopener">Исходники</a>
+    </div>
+  </div>
+</div>
+
+<section id="inside">
+  <div class="wrap">
+    <h2><span class="k">// возможности</span>Что внутри</h2>
+    <p class="lead">Одно окно python + tkinter, один файл, ноль зависимостей —
+      и весь путь от «хочу свой прокси» до тапа по ссылке в клиенте.</p>
+    <div class="grid">
+      <div class="card"><h3>🖥 «Мой сервер»</h3>
+        <p>Генераторы установки для 5 реализаций: mtg v2 (Docker — дословно по
+        wiki), mtg через systemd, mtprotoproxy, mtproto_proxy (Erlang), telemt.
+        Скрипт копируется или сохраняется в файл.</p></div>
+      <div class="card"><h3>🔐 «Секреты»</h3>
+        <p>Генератор 16-байтного секрета и строка
+        <code style="font-family:var(--mono)">secret = "ee…"</code> для
+        config.toml. Префикс ee = FakeTLS: домен вшит в секрет.</p></div>
+      <div class="card"><h3>🔗 «Ссылки»</h3>
+        <p>tg://proxy и https://t.me/proxy обновляются на лету, кнопка
+        «Открыть в Telegram», инструкции для Desktop / Android / iOS.</p></div>
+      <div class="card"><h3>📖 «Гайд 00–12»</h3>
+        <p>Конспект wiki zapret.moe: протокол и FakeTLS, 5 реализаций,
+        цензура и ТСПУ, практики, боты, server setup, клиенты. Полные версии —
+        в один клик.</p></div>
+      <div class="card"><h3>📡 «Дашборд»</h3>
+        <p>Зачем MTProxy, как работает релей зашифрованного MTProto и честные
+        ограничения: только Telegram, звонки — не через MTProxy.</p></div>
+      <div class="card"><h3>⚙️ Сборка exe</h3>
+        <p>build_exe.bat локально или GitHub Actions по тегу v* — артефакт
+        TeleGate.exe прилетает в Releases автоматически.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="path">
+  <div class="wrap">
+    <h2><span class="k">// quick start</span>Путь за 4 шага</h2>
+    <div class="grid">
+      <div class="card step"><span class="n">1</span><h3>Домен FakeTLS</h3>
+        <p>Лучше из того же ASN, что и ваш VPS — ТСПУ сверяет маршруты.</p></div>
+      <div class="card step"><span class="n">2</span><h3>Сервер</h3>
+        <p>mtg v2 в Docker: вкладка «Мой сервер» собирает скрипт установки.</p></div>
+      <div class="card step"><span class="n">3</span><h3>Ссылка tg://proxy</h3>
+        <p>Вкладка «Ссылки» — или docker exec mtg-proxy /mtg access.</p></div>
+      <div class="card step"><span class="n">4</span><h3>Тап в Telegram</h3>
+        <p>Клиент предлагает подключение одним касанием.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="shots">
+  <div class="wrap">
+    <h2><span class="k">// screenshots</span>Скриншоты</h2>
+    <div class="shots">
+      <figure class="shot">
+        <img src="../screenshots/01-dashboard.png"
+             alt="Дашборд TELEGATE" loading="lazy"
+             onerror="this.remove()">
+        <figcaption>📡 Дашборд: зачем MTProxy и ограничения</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="../screenshots/02-server.png"
+             alt="Вкладка «Мой сервер»" loading="lazy"
+             onerror="this.remove()">
+        <figcaption>🖥 Генератор установки mtg v2 (Docker)</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="../screenshots/04-links.png"
+             alt="Конструктор ссылок" loading="lazy"
+             onerror="this.remove()">
+        <figcaption>🔗 Ссылки tg://proxy и t.me/proxy на лету</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="../screenshots/05-guide.png"
+             alt="Гайд 00–12" loading="lazy"
+             onerror="this.remove()">
+        <figcaption>📖 Гайд по мотивам wiki zapret.moe</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <h2><span class="k">// engines</span>Реализации MTProto proxy</h2>
+    <p class="lead">Обзор по мотивам wiki (02-implementations). Официальный
+      MTProxy (C) заброшен — не рекомендуется.</p>
+    <div class="impl">
+      <div class="card"><code>telemt/telemt</code>
+        <span class="rec">боты / per-user</span>
+        <span class="meta">Rust + Tokio. REST API /v1/users, per-user лимиты,
+        hot-reload. Минус: утечка памяти (#390).</span></div>
+      <div class="card"><code>9seconds/mtg</code>
+        <span class="rec">обход DPI</span>
+        <span class="meta">Go v2.1.13, FakeTLS «байт-в-байт», Prometheus,
+        SOCKS5. Минус: 1 секрет = 1 инстанс.</span></div>
+      <div class="card"><code>alexbers/mtprotoproxy</code>
+        <span class="rec">простота</span>
+        <span class="meta">Python, один файл ~2400 строк, без pip. Минус:
+        ~4k юзеров на CPU.</span></div>
+      <div class="card"><code>seriyps/mtproto_proxy</code>
+        <span class="rec">нагрузки</span>
+        <span class="meta">Erlang/OTP: 90k соединений / 1 Gbps на 4 ядрах.</span></div>
+      <div class="card"><code>sleep3r/mtproto.zig</code>
+        <span class="rec">DPI под ключ</span>
+        <span class="meta">Zig: mtbuddy install сам ставит TCPMSS-дробление,
+        nfqws desync, nginx decoy, IPv6-hopping.</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="guide">
+  <div class="wrap">
+    <h2><span class="k">// wiki</span>Гайд 00–12 (полные версии)</h2>
+    <p class="lead">Внутри приложения — конспект этих страниц; отсюда можно
+      открыть оригинал.</p>
+    <div class="wiki-list">
+      <a href="https://rzezohmtuo.zapret.moe/Zapret/mtproto/00-overview"><span class="num">00</span>Обзор: что такое MTProxy</a>
+      <a href="https://rzezohmtuo.zapret.moe/Zapret/mtproto/01-protocol"><span class="num">01</span>Протокол и FakeTLS</a>
+      <a href="https://rzezohmtuo.zapret.moe/Zapret/mtproto/02-implementations"><span class="num">02</span>Реализации: 5 вариантов</a>
+      <a href="https://rzezohmtuo.zapret.moe/Zapret/mtproto/03-telemt"><span class="num">03</span>telemt (Rust, API)</a>
+      <a href="https://rzezohmtuo.zapret.moe/Zapret/mtproto/04-mtg"><span class="num">04</span>mtg (Go) — подробно</a>
+      <a href="https://rzezohmtuo.zapret.moe/Zapret/mtproto/05-censorship"><span class="num">05</span>Цензура и ТСПУ</a>
+      <a href="https://rzezohmtuo.zapret.moe/Zapret/mtproto/08-best-practices"><span class="num">08</span>Практики эксплуатации</a>
+      <a href="https://rzezohmtuo.zapret.moe/Zapret/mtproto/09-bot-integration"><span class="num">09</span>Боты и per-user ключи</a>
+      <a href="https://rzezohmtuo.zapret.moe/Zapret/mtproto/11-telemt-server-setup"><span class="num">11</span>Server setup: telemt</a>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div class="warnbox"><b>Дисклеймер.</b> Инструмент предназначен для
+      администрирования собственного MTProxy-сервера и доступа к Telegram.
+      Используйте ответственно и в рамках закона вашей страны.</div>
+    <div class="row" style="margin-top:20px">
+      <span>TELEGATE © <span id="y">2026</span> — MIT</span>
+      <span>форк-выжимка <a href="https://rzezohmtuo.zapret.moe/Zapret/home">zapret.moe</a>
+        • тёмный техно-стиль</span>
+    </div>
+  </div>
+</footer>
+
+<script>document.getElementById('y').textContent = new Date().getFullYear();</script>
+</body>
+</html>
