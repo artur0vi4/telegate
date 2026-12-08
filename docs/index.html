@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TELEGATE — локальный прокси-клиент для Telegram</title>
-<meta name="description" content="TELEGATE — минималистичный клиент: выбрал режим (SOCKS5 / MTProxy), нажал «Запустить», подключил Telegram. Автоподбор лучшего публичного MTProxy-сервера, DNS через DoH, трей и автозапуск с Windows.">
+<meta name="description" content="TELEGATE — минималистичный клиент: выбрал режим (SOCKS5 / MTProxy), нажал «Запустить», подключил Telegram. Соединения ведутся маршрутами оригинала — WSS-релеи Telegram, фронты Cloudflare, воркеры-туннели; трей и автозапуск с Windows.">
 <style>
   :root{
     --bg:#0b0f14; --panel:#10151d; --panel2:#141b25; --border:#1f2733;
@@ -113,12 +113,13 @@
     <h1>TELE<b>GATE</b> — минималистичный прокси для Telegram</h1>
     <p class="sub">Как в лучших версиях оригинала: <b style="color:var(--text)">выбрал
       режим — нажал «Запустить» — подключил Telegram</b>. Никаких ручных настроек:
-      приложение само проверяет публичные MTProxy-сервера настоящим MTProto-handshake,
-      подключает вас к самому быстрому, при необходимости ставит DNS через DoH,
-      сворачивается в трей и стартует вместе с Windows.</p>
+      соединения Telegram ведутся маршрутами оригинала — релеи Telegram
+      (wss://kws*.web.telegram.org), фронты Cloudflare, воркеры-туннели и лишь
+      затем прямой TCP; клиент не видит сбоев. Сворачивается в трей и стартует
+      вместе с Windows.</p>
     <div class="badges">
       <span>2 режима: SOCKS5 / MTProxy</span>
-      <span>автоподбор сервера</span>
+      <span>WSS-релеи + фронты Cloudflare</span>
       <span>трей + автозапуск</span>
       <span>тёмная тема + тёмная шапка</span>
       <span>license: MIT</span>
@@ -139,16 +140,18 @@
       всё остальное делается автоматически.</p>
     <div class="grid">
       <div class="card"><h3>🔌 Два режима</h3>
-        <p><b>SOCKS5 (рекомендуется)</b> — локальный прокси: Telegram идёт через
-        него напрямую. <b>MTProxy (продвинутый)</b> — локальный мост на публичные
-        MTProto-сервера, когда прямых каналов недостаточно.</p></div>
-      <div class="card"><h3>🎯 Автоподбор сервера</h3>
-        <p>Каждый публичный сервер проверяется настоящим MTProto-handshake
-        (req_pq → ResPQ), а не «пингом порта». Подключает к самому быстрому
-        живому; список обновляется с запуском.</p></div>
-      <div class="card"><h3>🛡 DNS через DoH</h3>
-        <p>В режиме SOCKS5 домены разрешаются через Cloudflare/Google по IP —
-        системный DNS, который могут подменять, не участвует.</p></div>
+        <p><b>SOCKS5 (рекомендуется)</b> — Telegram подключается deep-линком
+        tg://socks, поток ведётся маршрутами оригинала. <b>MTProxy (запасной)</b> —
+        тот же движок с входом tg://proxy (dd-секрет), если SOCKS5 не подхватился.</p></div>
+      <div class="card"><h3>🌐 Маршруты как в оригинале</h3>
+        <p>Релеи всех пяти DC, 20 фронтов Cloudflare (подключение по IP, без
+        DNS), 3 воркера-туннеля, затем прямой TCP с паузами после отказов.
+        Гонка «релей против фронта» — рабочий релей не даёт фронту даже
+        открываться.</p></div>
+      <div class="card"><h3>🩺 До первого ответа — ни байта</h3>
+        <p>Пока маршрут не ответил, клиенту не уходит ничего: Telegram не видит
+        сбоев и не «отключает прокси». Медиа-ключи, не найденные на одном
+        кластере DC (-404), скрываются и переносятся на другой.</p></div>
       <div class="card"><h3>🔝 Трей</h3>
         <p>Закрытие окна оставляет прокси работать: значок в трее, меню
         «Показать / Открыть в Telegram / Запустить-Остановить / Выход».</p></div>
@@ -167,11 +170,12 @@
     <h2><span class="k">// quick start</span>Три действия</h2>
     <div class="grid">
       <div class="card step"><span class="n">1</span><h3>Выберите режим</h3>
-        <p>SOCKS5 — если Telegram просто «долго подключается». MTProxy — если
-        в сети режут соединения с Telegram целиком.</p></div>
+        <p>SOCKS5 — основной (deep-линк tg://socks). MTProxy — запасной вход
+        (tg://proxy с dd-секретом), если SOCKS5 почему-то не подхватился.
+        Дорога в Telegram у обоих одна.</p></div>
       <div class="card step"><span class="n">2</span><h3>«Запустить»</h3>
-        <p>Приложение поднимет локальный прокси на 127.0.0.1 и — для MTProxy —
-        само найдёт самый быстрый живой сервер.</p></div>
+        <p>Движок оригинала поднимет локальный прокси на 127.0.0.1 и проверит
+        релеи всех DC — в журнал лягут строки о каждом маршруте.</p></div>
       <div class="card step"><span class="n">3</span><h3>«Открыть»</h3>
         <p>Кнопка открывает Telegram и предлагает подключиться к прокси одним
         касанием. Ссылку можно скопировать для телефона.</p></div>
@@ -190,16 +194,16 @@
         <figcaption>🔌 Стартовый экран: режим SOCKS5, переключатели</figcaption>
       </figure>
       <figure class="shot">
-        <img src="../screenshots/04-running-mtproxy.png"
-             alt="TELEGATE: работает MTProxy" loading="lazy"
+        <img src="../screenshots/05-running-socks5.png"
+             alt="TELEGATE: работает SOCKS5" loading="lazy"
              onerror="this.remove()">
-        <figcaption>🟢 Работает: локальный мост + лучший сервер (87 мс)</figcaption>
+        <figcaption>🟢 Работает: движок ведёт соединения релеями и фронтами</figcaption>
       </figure>
       <figure class="shot">
         <img src="../screenshots/03-starting.png"
-             alt="TELEGATE: проверка серверов" loading="lazy"
+             alt="TELEGATE: запуск прокси" loading="lazy"
              onerror="this.remove()">
-        <figcaption>🎯 Автоподбор: проверка серверов MTProto-handshake</figcaption>
+        <figcaption>🚀 Запуск: локальный прокси поднимается за секунды</figcaption>
       </figure>
       <figure class="shot">
         <img src="../screenshots/02-mode-mtproxy.png"
@@ -214,24 +218,30 @@
 <section id="how">
   <div class="wrap">
     <h2><span class="k">// engines</span>Как это работает внутри</h2>
-    <p class="lead">Протокольная математика сверена с эталонными реализациями
-      и проверена сквозным тестом с настоящим клиентом.</p>
+    <p class="lead">Движок — перенос встроенного Telegram Proxy zapretgui
+      (MIT © censorliber): разбор потока Desktop, пересборка заголовка abridged,
+      маршруты с ответственностью за каждый байт.</p>
     <div class="tech">
-      <div class="card"><code>SOCKS5 + DoH</code>
-        <span class="meta">Локальный RFC 1928-прокси на 127.0.0.1:1353. Домены —
-        через DNS-over-HTTPS по IP (Cloudflare → Google → Quad9 → Яндекс), затем
-        UDP-DNS и системный резолвер; системный прокси Windows игнорируется.</span></div>
-      <div class="card"><code>MTProxy-мост</code>
-        <span class="meta">Локальный MTProto-прокси с dd-секретом: Telegram
-        подключается к нему, мост транслирует поток на публичный сервер —
-        обфускация 2 (AES-256-CTR), secure-фрейминг, FakeTLS-апстримы с CDN-фронтингом через Cloudflare: для DPI — обычный HTTPS.</span></div>
-      <div class="card"><code>проверка живости</code>
-        <span class="meta">Сервер считается живым только после настоящего
-        ответа ResPQ на req_pq — анти-проб мусор и «пустые» порты отсеиваются.</span></div>
-      <div class="card"><code>эталоны</code>
-        <span class="meta">Математика инициализации совпадает с
-        alexbers/mtprotoproxy и Telethon (MIT), сквозная проверка — в лаборатории
-        с настоящим клиентом Telethon через все три режима.</span></div>
+      <div class="card"><code>вход</code>
+        <span class="meta">SOCKS5 (RFC 1928, deep-линк tg://socks) или MTProxy
+        (dd-секрет, tg://proxy) на 127.0.0.1:1353. Поток клиента расшифровывается
+        и режется на MTProto-пакеты.</span></div>
+      <div class="card"><code>маршруты</code>
+        <span class="meta">Для каждого соединения собирается новый заголовок
+        obfuscated2 (всегда abridged; «заголовок + первый пакет одним кадром»)
+        и перебираются маршруты: релей kwsN.web.telegram.org → фронты Cloudflare
+        (kwsN.&lt;front&gt;, по IP) → воркеры-туннели → внешний SOCKS5 → прямой
+        TCP. Первый ответ сервера — и маршрут закрепляется.</span></div>
+      <div class="card"><code>гарантия</code>
+        <span class="meta">До первого ответа клиенту не уходит ни байта:
+        молчащий маршрут незаметно сменяется следующим, Telegram не видит
+        сбоев. Медиа-ключи не найдены (-404) — соединение уходит на другой
+        кластер DC.</span></div>
+      <div class="card"><code>эталон</code>
+        <span class="meta">Правила фрейминга и маршрутов сверены с zapretgui
+        (истоки: ZaStoGram <code>jni/tgnet/wss/WssSocket.cpp</code> и tdesktop
+        <code>connection_tcp.cpp</code>); сквозной E2E — на мок-релеях в обоих
+        режимах.</span></div>
       <div class="card"><code>свой сервер?</code>
         <span class="meta">Для продвинутых: поднимите свой MTProxy (например,
         <a href="https://github.com/9seconds/mtg" rel="noopener">mtg</a>) —
@@ -248,7 +258,7 @@
       рамках закона вашей страны.</div>
     <div class="row" style="margin-top:20px">
       <span>TELEGATE © <span id="y">2026</span> — MIT</span>
-      <span>v1.2.0 «анти-DPI» • CDN-фронтинг Cloudflare • фрагментация первого пакета</span>
+      <span>v1.3.1 «подмена DC» • WSS-релеи Telegram • фронты Cloudflare • воркеры-туннели</span>
     </div>
   </div>
 </footer>
