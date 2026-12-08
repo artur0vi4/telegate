@@ -18,6 +18,7 @@ TELEGATE — ядро локального прокси для Telegram (без 
     фрейминг intermediate/secure.
 """
 
+import asyncio
 import base64
 import collections
 import hashlib
@@ -413,6 +414,98 @@ def _pump_split(src_read, dst_send, on_dead):
         pass
     finally:
         on_dead()
+
+
+# ----------------------------------------------------------------------------
+# Движок встроенного Telegram Proxy (tgws — перенесён из zapretgui, MIT
+# License (c) 2025-2026 censorliber): WSS-релеи kwsN, фронты Cloudflare,
+# воркеры-туннели, прямой TCP. Asyncio-цикл в отдельном потоке.
+# ----------------------------------------------------------------------------
+
+import tgws  # noqa: E402
+
+
+class WsProxyEngine:
+    """TelegramWSProxy оригинала в отдельном потоке с собственным asyncio-циклом."""
+
+    def __init__(self, mode, port, secret, on_log=lambda s: None):
+        self.mode = mode
+        self.port = int(port)
+        text = str(secret or "").strip().lower()
+        if len(text) == 34 and text[:2] in ("dd", "ee"):
+            text = text[2:]               # движок ждёт 32 hex без префикса
+        self.secret = text
+        self._on_log = on_log
+        self._loop = None
+        self._proxy = None
+        self._thread = None
+        self.ready = threading.Event()
+        self.error = None
+
+    def start(self):
+        self._thread = threading.Thread(target=self._run, daemon=True,
+                                        name="telegate-wss")
+        self._thread.start()
+
+    def _emit(self, text):
+        try:
+            self._on_log(text)
+        except Exception:
+            pass
+
+    def _run(self):
+        import asyncio
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self._loop = loop
+        try:
+            proxy = tgws.TelegramWSProxy(
+                port=self.port, mode=self.mode, host="127.0.0.1",
+                on_log=self._emit,
+                mtproxy_secret=self.secret if self.mode == "mtproxy" else "",
+                pool_size=4, buffer_kb=256,
+            )
+        except Exception as e:  # noqa: BLE001
+            self.error = e
+            self.ready.set()
+            loop.close()
+            return
+        self._proxy = proxy
+
+        async def main():
+            await proxy.start()
+            self.ready.set()
+            while proxy.is_running:
+                await asyncio.sleep(0.25)
+
+        try:
+            loop.run_until_complete(main())
+        except Exception as e:  # noqa: BLE001
+            if self._proxy is not None and self._proxy.is_running:
+                self.error = e
+        finally:
+            self.ready.set()
+            try:
+                loop.close()
+            except Exception:
+                pass
+
+    def stop(self):
+        proxy, loop = self._proxy, self._loop
+        if proxy is not None and loop is not None and proxy.is_running:
+            fut = asyncio.run_coroutine_threadsafe(proxy.stop(), loop)
+            try:
+                fut.result(timeout=5)
+            except Exception:  # noqa: BLE001
+                pass
+        if self._thread is not None:
+            self._thread.join(timeout=6)
+        self._proxy = None
+        self._loop = None
+
+    @property
+    def running(self):
+        return self._proxy is not None and self._proxy.is_running
 
 
 # ----------------------------------------------------------------------------
