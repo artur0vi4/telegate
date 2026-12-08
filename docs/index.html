@@ -219,8 +219,8 @@
     <div class="tech">
       <div class="card"><code>SOCKS5 + DoH</code>
         <span class="meta">Локальный RFC 1928-прокси на 127.0.0.1:1353. Домены —
-        через DNS-over-HTTPS (Cloudflare 1.1.1.1 / Google 8.8.8.8 по IP), кэш,
-        fallback на системный резолвер.</span></div>
+        через DNS-over-HTTPS по IP (Cloudflare → Google → Quad9 → Яндекс), затем
+        UDP-DNS и системный резолвер; системный прокси Windows игнорируется.</span></div>
       <div class="card"><code>MTProxy-мост</code>
         <span class="meta">Локальный MTProto-прокси с dd-секретом: Telegram
         подключается к нему, мост транслирует поток на публичный сервер —
@@ -248,7 +248,7 @@
       рамках закона вашей страны.</div>
     <div class="row" style="margin-top:20px">
       <span>TELEGATE © <span id="y">2026</span> — MIT</span>
-      <span>v1.1 «минимализм» • тёмный техно-стиль</span>
+      <span>v1.1.1 «минимализм» • тёмный техно-стиль • журнал-диагностика</span>
     </div>
   </div>
 </footer>
