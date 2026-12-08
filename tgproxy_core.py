@@ -165,13 +165,14 @@ def server_parse(wire, secret16):
 # ----------------------------------------------------------------------------
 
 class Upstream:
-    __slots__ = ("host", "port", "secret", "ping")
+    __slots__ = ("host", "port", "secret", "ping", "via")
 
     def __init__(self, host, port, secret):
         self.host = host
         self.port = int(port)
         self.secret = secret.strip()
         self.ping = None
+        self.via = None               # IP, через который реально подключились
 
     @property
     def mode(self):
@@ -257,7 +258,9 @@ class FakeTLSClient:
 
     @staticmethod
     def handshake(sock, aes_secret16, domain):
-        sock.sendall(_tls_hello(aes_secret16, domain))
+        # ClientHello уходит фрагментом «1 байт + остальное»: для DPI,
+        # инспектирующего первый сегмент, сигнатура MTProto не видна
+        send_split(sock, _tls_hello(aes_secret16, domain), cuts=(1,))
         # читаем записи, пока не встретим первую app-data (это «сертификат»,
         # не MTProto) — как это делает Telegram Desktop
         first = None
@@ -345,6 +348,106 @@ def _pump(src_read, dst_send, transform, on_dead):
         pass
     finally:
         on_dead()
+
+
+# ----------------------------------------------------------------------------
+# Анти-DPI: фрагментация первого пакета (как byedpi/zapret — DPI не видит
+# целиком первый сегмент: ClientHello или obfuscated2-заголовок)
+# ----------------------------------------------------------------------------
+
+EVASION_DELAY = 0.02   # пауза между кусочками первого пакета, c
+
+
+def send_split(sock, data, cuts=(1,)):
+    """Отправка с разрезом первого пакета (по умолчанию 1 байт + остальное):
+    содержимое байт-в-байт то же, но DPI, инспектирующий только первый
+    сегмент, не видит whole-payload сигнатуру."""
+    if cuts and len(data) > max(cuts) + 8:
+        sent = 0
+        for c in cuts:
+            sock.sendall(data[sent:sent + c])
+            sent += c
+            time.sleep(EVASION_DELAY)
+        sock.sendall(data[sent:])
+    else:
+        sock.sendall(data)
+
+
+class _Splitter:
+    """Разрезает ПЕРВЫЙ кусок потока «клиент -> цель»: TLS ClientHello —
+    1 байт + остальное, прочие пакеты (например obfuscated2, 64 байта) —
+    16 + остальное. Дальнейший поток идёт как есть."""
+
+    def __init__(self):
+        self.first = True
+
+    def feed(self, data):
+        if not self.first:
+            return [data]
+        self.first = False
+        if len(data) < 24:
+            return [data]
+        if data[0] == 0x16:                 # TLS handshake record
+            return [data[:1], data[1:]]
+        return [data[:16], data[16:]]
+
+
+def _pump_split(src_read, dst_send, on_dead):
+    """Как _pump без transform, но первый пакет клиента уходит фрагментами."""
+    splitter = _Splitter()
+    try:
+        while True:
+            data = src_read()
+            if not data:
+                break
+            parts = splitter.feed(data)
+            for piece in parts:
+                dst_send(piece)
+                if len(parts) > 1:
+                    time.sleep(EVASION_DELAY)
+    except OSError:
+        pass
+    finally:
+        on_dead()
+
+
+# ----------------------------------------------------------------------------
+# Адреса апстримов: DoH-резолв доменов + CDN-фронтинг FakeTLS
+# ----------------------------------------------------------------------------
+
+_RESOLVER = None
+_RESOLVER_LOCK = threading.Lock()
+
+
+def upstream_resolver():
+    """Общий DnsResolver (лог в журнал) для проверки и подключения к прокси:
+    домены апстримов НИКОГДА не резолвятся системно — только DoH/UDP-DNS
+    (системный DNS в цензурируемых сетях отравлен)."""
+    global _RESOLVER
+    with _RESOLVER_LOCK:
+        if _RESOLVER is None:
+            _RESOLVER = DnsResolver(LOG.write)
+        return _RESOLVER
+
+
+def upstream_targets(up, detail=None):
+    """Список IP для подключения к апстриму. Порядок: сам host (IP или
+    DoH-резолв домена), затем — для FakeTLS — edge-IP домена из секрета
+    (CDN-фронтинг: к прокси за Cloudflare можно прийти на ЛЮБОЙ edge-IP
+    с правильным SNI, для DPI это обычный HTTPS к Cloudflare)."""
+    resolver = upstream_resolver()
+    targets = []
+    if _is_ip(up.host):
+        targets.append(up.host)
+    else:
+        targets.extend(resolver.resolve(up.host)[:2])
+    if up.mode == "tls":
+        for ip in resolver.resolve(up.domain)[:3]:
+            if ip not in targets:
+                targets.append(ip)
+    if detail is not None:
+        detail["targets"] = targets
+    return targets or [up.host]
 
 
 # ----------------------------------------------------------------------------
@@ -540,6 +643,15 @@ class Socks5Server:
         self._stopping = threading.Event()
         self.traffic = [0, 0]
         self._lock = threading.Lock()
+        self._logcache = {}          # анти-спам: повтор одинаковых событий
+
+    def _rlog(self, key, text):
+        """Лог с подавлением повторов: одинаковые события — не чаще 1 раза
+        в 30 секунд (Telegram переподключается каждые 1-3 c)."""
+        now = time.time()
+        if now - self._logcache.get(key, 0) >= 30:
+            self._logcache[key] = now
+            self.log(text)
 
     def start(self):
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -630,7 +742,8 @@ class Socks5Server:
         dest = None
         addrs = [host] if _is_ip(host) else self.dns.resolve(host)
         if not addrs and not _is_ip(host):
-            self.log("SOCKS5: DNS не дал адресов для %s:%s" % (host, port))
+            self._rlog("dns:%s:%s" % (host, port),
+                       "SOCKS5: DNS не дал адресов для %s:%s" % (host, port))
             conn.sendall(b"\x05\x01\x00\x01\x00\x00\x00\x00\x00\x00")
             return True
         for ip in addrs[:4]:
@@ -638,21 +751,26 @@ class Socks5Server:
                 dest = socket.create_connection((ip, port), timeout=8)
                 break
             except OSError as e:
-                self.log("SOCKS5: %s:%s -> %s отказ (%s)" % (host, port, ip, e))
+                # Telegram повторяет попытки каждые 1-3 c — логируем без спама
+                self._rlog("ref:%s:%s:%s" % (host, port, ip),
+                           "SOCKS5: %s:%s -> %s отказ (%s)" % (host, port, ip, e))
                 continue
         if dest is None:
-            self.log("SOCKS5: не удалось подключиться к %s:%s" % (host, port))
+            self._rlog("fail:%s:%s" % (host, port),
+                       "SOCKS5: не удалось подключиться к %s:%s" % (host, port))
             conn.sendall(b"\x05\x01\x00\x01\x00\x00\x00\x00\x00\x00")
             return True
         conn.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
-        self.log("SOCKS5: %s:%s — соединение установлено" % (host, port))
+        self._rlog("ok:%s:%s" % (host, port),
+                   "SOCKS5: %s:%s — соединение установлено" % (host, port))
 
         dead = threading.Event()
 
         def up():
-            _pump(lambda: conn.recv(65536),
-                  lambda d: dest.sendall(d),
-                  lambda d: d, dead.set)
+            # первый пакет клиента (ClientHello / obfuscated2) уходит
+            # фрагментами — анти-DPI, содержимое не меняется
+            _pump_split(lambda: conn.recv(65536),
+                        lambda d: dest.sendall(d), dead.set)
             try:
                 dest.shutdown(socket.SHUT_WR)
             except OSError:
@@ -719,7 +837,7 @@ BUNDLED_FALLBACK = [
     Upstream("85.133.200.233", 443, "dd1603010200010001fc030386e24c3add"),
     Upstream("176.65.135.69", 443, "dd79e7010200010007f0030386e24c3add"),
     Upstream("109.70.74.231", 2525,
-             "ee0191a47b0c528db21b0b2010c0447f"
+             "ee0191a47b0c528db21b0b2010c0447f87"
              "7777772e636c6f7564666c6172652e636f6d"),
     Upstream("172.65.102.86", 25565, "79e344818749bd7ac519130220c25d09"),
     Upstream("87.248.144.70", 2053, "79e344818749bd7ac519130220c25d09"),
@@ -799,76 +917,92 @@ def _req_pq_payload():
 
 def probe_upstream(up, timeout=7, detail=None):
     """Полная проверка: TCP -> (FakeTLS) -> obfuscated2 -> req_pq -> res_pq.
+    Адреса перебираются из upstream_targets (host + CDN-фронтинг для FakeTLS).
     Возвращает задержку в мс или None. Если передан detail (dict), в него
     записывается причина отказа — для лога."""
-    def fail(stage, err=""):
-        if detail is not None:
-            detail["stage"], detail["err"] = stage, str(err)
-        return None
 
-    t0 = time.time()
-    try:
-        sock = socket.create_connection((up.host, up.port), timeout=timeout)
-        sock.settimeout(timeout)
-    except OSError as e:
-        return fail("TCP", e)
-    try:
-        tag = TAG_SECURE
-        if up.mode == "tls":
-            try:
-                FakeTLSClient.handshake(sock, up.aes_secret, up.domain)
-            except (OSError, ValueError) as e:
-                return fail("TLS-рукопожатие", e)
-            wire, enc, dec = client_init(up.aes_secret, 2, tag)
-            FakeTLSClient(sock, up.aes_secret, up.domain).send(wire)
-            rx = FakeTLSClient(sock, up.aes_secret, up.domain)
-        else:
-            wire, enc, dec = client_init(up.aes_secret, 2, tag)
-            sock.sendall(wire)
-            rx = None
-
-        payload = _req_pq_payload()
-        # кадр intermediate: длина сообщения обязана быть кратна 4 —
-        # паддинг не используем (40 байт уже кратны 4), продакшен-DC
-        # молча отбрасывает невыровненные сообщения
-        frame = struct.pack("<i", len(payload)) + payload
-        enc2 = enc.encrypt(frame)
-        if rx is not None:
-            rx.send(enc2)
-        else:
-            sock.sendall(enc2)
-
-        # читаем ответ (заголовок фрейма + тело), разворачивая TLS-записи
-        need = 4
-        buf = bytearray()
-        deadline = time.time() + timeout
-        while len(buf) < need and time.time() < deadline:
-            data = rx.recv(65536) if rx is not None else sock.recv(65536)
-            if not data:
-                return fail("соединение закрыто", "EOF после запроса")
-            buf += dec.decrypt(data)
-            if len(buf) >= 4:
-                ln = int.from_bytes(buf[:4], "little") & 0x7FFFFFFF
-                if ln <= 0 or ln > 0x100000:
-                    return fail("мусорный ответ", "len=%#x" % ln)
-                need = 4 + ln
-        if len(buf) < need:
-            return fail("нет ответа", "таймаут %.0f c" % timeout)
-        body = bytes(buf[4:need])
-        # payload = auth_key_id(8) msg_id(8) len(4) ctor(4) ...
-        # жив только настоящий ResPQ (ctor 0x05162463); transport-ошибки
-        # (-404 и т.п.) считаем отказом сервера
-        if len(body) >= 24 and body[:8] == b"\x00" * 8 \
-                and body[20:24] == b"\x63\x24\x16\x05":
-            return int((time.time() - t0) * 1000)
-        return fail("не ResPQ", body[20:24].hex())
-    except (OSError, ValueError) as e:
-        return fail("ошибка сети", e)
-    finally:
+    def attempt(ip):
+        """Одна попытка к конкретному IP. Возврат (мс|None, стадия, ошибка)."""
+        t0 = time.time()
+        sock = None
         try:
-            sock.close()
-        except OSError:
-            pass
+            sock = socket.create_connection((ip, up.port), timeout=timeout)
+            sock.settimeout(timeout)
+        except OSError as e:
+            return None, "TCP", e
+        try:
+            if up.mode == "tls":
+                try:
+                    FakeTLSClient.handshake(sock, up.aes_secret, up.domain)
+                except (OSError, ValueError) as e:
+                    return None, "TLS-рукопожатие", e
+                wire, enc, dec = client_init(up.aes_secret, 2, TAG_SECURE)
+                FakeTLSClient(sock, up.aes_secret, up.domain).send(wire)
+                rx = FakeTLSClient(sock, up.aes_secret, up.domain)
+            else:
+                wire, enc, dec = client_init(up.aes_secret, 2, TAG_SECURE)
+                # obfuscated2-заголовок тоже режем: 16 байт + остальное
+                send_split(sock, wire, cuts=(16,))
+                rx = None
+
+            payload = _req_pq_payload()
+            # кадр intermediate: длина сообщения кратна 4 — паддинг не
+            # используем (40 байт уже кратны 4), продакшен-DC молча
+            # отбрасывает невыровненные сообщения
+            frame = struct.pack("<i", len(payload)) + payload
+            enc2 = enc.encrypt(frame)
+            if rx is not None:
+                rx.send(enc2)
+            else:
+                sock.sendall(enc2)
+
+            need = 4
+            buf = bytearray()
+            deadline = time.time() + timeout
+            while len(buf) < need and time.time() < deadline:
+                data = rx.recv(65536) if rx is not None else sock.recv(65536)
+                if not data:
+                    return None, "соединение закрыто", "EOF после запроса"
+                buf += dec.decrypt(data)
+                if len(buf) >= 4:
+                    ln = int.from_bytes(buf[:4], "little") & 0x7FFFFFFF
+                    if ln <= 0 or ln > 0x100000:
+                        return None, "мусорный ответ", "len=%#x" % ln
+                    need = 4 + ln
+            if len(buf) < need:
+                return None, "нет ответа", "таймаут %.0f c" % timeout
+            body = bytes(buf[4:need])
+            # payload = auth_key_id(8) msg_id(8) len(4) ctor(4) ...
+            # жив только настоящий ResPQ (ctor 0x05162463); transport-ошибки
+            # (-404 и т.п.) считаем отказом сервера
+            if len(body) >= 24 and body[:8] == b"\x00" * 8 \
+                    and body[20:24] == b"\x63\x24\x16\x05":
+                return int((time.time() - t0) * 1000), None, ""
+            return None, "не ResPQ", body[20:24].hex()
+        except (OSError, ValueError) as e:
+            return None, "ошибка сети", e
+        finally:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    targets = upstream_targets(up, detail)
+    stage, err = "TCP", "нет адресов"
+    for ip in targets:
+        ms, stage, err = attempt(ip)
+        if ms is not None:
+            up.via = ip
+            if detail is not None:
+                detail["via"] = ip
+            return ms
+        # при не-TCP отказе (TLS/протокол) другие цели не помогут — стоп
+        if stage != "TCP":
+            break
+    fail = {"stage": stage, "err": str(err), "ip": targets[0]}
+    if detail is not None:
+        detail.update(fail)
+    return None
 
 
 def pick_best_proxies(candidates, top=6, workers=24, timeout=7,
@@ -896,8 +1030,10 @@ def pick_best_proxies(candidates, top=6, workers=24, timeout=7,
         with _counter_lock:
             done[0] += 1
             if p.ping is not None:
-                log("живой: %s:%s (%s, %d мс)"
-                    % (p.host, p.port, p.mode, p.ping))
+                log("живой: %s:%s (%s%s, %d мс)"
+                    % (p.host, p.port, p.mode,
+                       ", CDN %s" % p.via if p.via and p.via != p.host else "",
+                       p.ping))
             else:
                 details.append("%s:%s [%s] %s: %s"
                                % (p.host, p.port, p.mode,
@@ -913,7 +1049,8 @@ def pick_best_proxies(candidates, top=6, workers=24, timeout=7,
         % (total, timeout, max(1, retries)))
     with ThreadPoolExecutor(max_workers=workers) as ex:
         list(ex.map(job, candidates))
-    alive.sort(key=lambda p: p.ping)
+    # FakeTLS/CDN-серверы — первые: они выглядят для DPI как обычный HTTPS
+    alive.sort(key=lambda p: (0 if p.mode == "tls" else 1, p.ping))
     if not alive and details:
         log("Все серверы недоступны. Причины (%d шт):" % len(details))
         for line in details[:25]:
@@ -1049,7 +1186,24 @@ class MTProtoChainServer:
             for up in self.upstreams[:3]:
                 self.current = up
                 try:
-                    up_conn = socket.create_connection((up.host, up.port), timeout=8)
+                    # CDN-фронтинг: сначала IP, через который прошла проверка,
+                    # затем host, затем edge-IP домена из секрета
+                    targets = ([up.via] if up.via else []) \
+                        + upstream_targets(up)
+                    seen = []
+                    for ip in targets:
+                        if ip in seen:
+                            continue
+                        seen.append(ip)
+                        try:
+                            up_conn = socket.create_connection(
+                                (ip, up.port), timeout=8)
+                            break
+                        except OSError as e:
+                            self.log("MTProto: %s:%d через %s отказ (%s)"
+                                     % (up.host, up.port, ip, e))
+                    if up_conn is None:
+                        raise OSError("нет доступных адресов")
                     up_conn.settimeout(None)
                     rx = None
                     if up.mode == "tls":
@@ -1061,10 +1215,13 @@ class MTProtoChainServer:
                     if rx is not None:
                         rx.send(up_wire)
                     else:
-                        up_conn.sendall(up_wire)
-                    self.log("MTProto: канал -> %s:%d (%s, %d мс)"
+                        send_split(up_conn, up_wire, cuts=(16,))
+                    self.log("MTProto: канал -> %s:%d%s (%s, %d мс)"
                              % (up.host, up.port,
-                                "FakeTLS" if rx is not None else "classic", up.ping or 0))
+                                " через " + up_conn.getpeername()[0]
+                                if up_conn.getpeername()[0] != up.host else "",
+                                "FakeTLS" if rx is not None else "classic",
+                                up.ping or 0))
                     break
                 except (OSError, ValueError) as e:
                     self.log("MTProto: апстрим %s:%d не отвечает (%s)"

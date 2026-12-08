@@ -224,7 +224,7 @@
       <div class="card"><code>MTProxy-мост</code>
         <span class="meta">Локальный MTProto-прокси с dd-секретом: Telegram
         подключается к нему, мост транслирует поток на публичный сервер —
-        обфускация 2 (AES-256-CTR), secure-фрейминг, поддержка FakeTLS-апстримов.</span></div>
+        обфускация 2 (AES-256-CTR), secure-фрейминг, FakeTLS-апстримы с CDN-фронтингом через Cloudflare: для DPI — обычный HTTPS.</span></div>
       <div class="card"><code>проверка живости</code>
         <span class="meta">Сервер считается живым только после настоящего
         ответа ResPQ на req_pq — анти-проб мусор и «пустые» порты отсеиваются.</span></div>
@@ -248,7 +248,7 @@
       рамках закона вашей страны.</div>
     <div class="row" style="margin-top:20px">
       <span>TELEGATE © <span id="y">2026</span> — MIT</span>
-      <span>v1.1.1 «минимализм» • тёмный техно-стиль • журнал-диагностика</span>
+      <span>v1.2.0 «анти-DPI» • CDN-фронтинг Cloudflare • фрагментация первого пакета</span>
     </div>
   </div>
 </footer>

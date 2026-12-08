@@ -24,7 +24,7 @@ import tkinter.font as tkfont
 import tgproxy_core as core
 
 APP_NAME = "TELEGATE"
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 DEFAULT_PORT = 1353
 IS_WINDOWS = (sys.platform == "win32")
 
@@ -275,6 +275,7 @@ class Engine:
         self.secret = None
         self.server_name = ""
         self.server_ping = None
+        self.dc_ok = None               # прямой доступ к Telegram (диагностика)
         self._gen = 0                   # номер сессии запуска
 
     def _post(self, **kw):
@@ -293,17 +294,21 @@ class Engine:
         return self.state, self.mode, self.port, self.link
 
     def _diag_dc(self):
-        """Пишет в журнал, отвечает ли Telegram напрямую (без прокси)."""
+        """Пишет в журнал, отвечает ли Telegram напрямую (без прокси),
+        и запоминает результат для итоговых подсказок."""
         try:
             ping, why = core.probe_dc_direct(timeout=6)
-            if ping is not None:
+            self.dc_ok = (ping is not None)
+            if self.dc_ok:
                 self._log("Диагностика: прямой MTProto к Telegram-DC — "
                           "работает (%d мс)" % ping)
             else:
                 self._log("Диагностика: прямой MTProto к Telegram-DC — "
-                          "НЕ РАБОТАЕТ (%s). Если и публичные прокси не "
-                          "отвечают, сеть блокирует MTProto целиком." % why)
+                          "НЕ РАБОТАЕТ (%s). Сеть блокирует прямой доступ "
+                          "к Telegram: SOCKS5-режим без обходчика DPI не "
+                          "заработает." % why)
         except Exception as e:  # noqa: BLE001
+            self.dc_ok = None
             self._log("Диагностика DC не удалась: %r" % e)
 
     def start(self, mode, secret):
@@ -390,10 +395,17 @@ class Engine:
             return
         if not alive:
             self.state = "stopped"
-            self._post(ev="error",
-                       text="Живых MTProxy-серверов не нашлось — "
-                            "посмотрите причины: кнопка «Лог» внизу окна. "
-                            "Попробуйте режим SOCKS5.")
+            if self.dc_ok is False:
+                text = ("Сеть блокирует и прямой доступ к Telegram, и все "
+                        "публичные MTProxy (TCP-таймауты). Включите свой "
+                        "zapret2 (или другой обходчик DPI) и нажмите "
+                        "«Запустить» снова — либо используйте режим SOCKS5 "
+                        "при работающем обходчике. Подробности: «журнал».")
+            else:
+                text = ("Живых MTProxy-серверов не нашлось — посмотрите "
+                        "причины: кнопка «журнал» внизу окна. Попробуйте "
+                        "режим SOCKS5.")
+            self._post(ev="error", text=text)
             return
 
         try:
@@ -674,11 +686,13 @@ class App:
     def _apply_mode_desc(self):
         desc = {
             "socks5": "Обычный прокси на этом компьютере: Telegram идёт через него "
-                      "напрямую, а DNS проверяется через DoH (Cloudflare/Google) — "
-                      "защита от подмены DNS. Рекомендуемый режим.",
-            "mtproxy": "Локальный MTProxy-мост: приложение автоматически проверяет "
-                       "публичные сервера (MTProto-handshake) и подключает вас к "
-                       "самому быстрому. Для сетей, где SOCKS5 не помогает.",
+                      "напрямую, а DNS проверяется через DoH — защита от подмены "
+                      "DNS. Первый пакет соединений фрагментируется (анти-DPI). "
+                      "Если сеть блокирует Telegram по IP — нужен обходчик DPI.",
+            "mtproxy": "Локальный MTProxy-мост: приложение проверяет публичные "
+                       "сервера настоящим MTProto-handshake и подключает к лучшему. "
+                       "FakeTLS/CDN-серверы (через Cloudflare) идут первыми — они "
+                       "выглядят для DPI как обычный HTTPS.",
         }
         self.mode_desc.configure(text=desc.get(self.seg.value, ""))
 
