@@ -22,7 +22,6 @@ import hashlib
 import hmac
 import json
 import os
-import random
 import re
 import socket
 import struct
@@ -625,8 +624,10 @@ def probe_upstream(up, timeout=7):
             rx = None
 
         payload = _req_pq_payload()
-        pad = os.urandom(random.randrange(4))
-        frame = struct.pack("<i", len(payload) + len(pad)) + payload + pad
+        # кадр intermediate: длина сообщения обязана быть кратна 4 —
+        # паддинг не используем (40 байт уже кратны 4), продакшен-DC
+        # молча отбрасывает невыровненные сообщения
+        frame = struct.pack("<i", len(payload)) + payload
         enc2 = enc.encrypt(frame)
         if rx is not None:
             rx.send(enc2)
@@ -667,8 +668,9 @@ def probe_upstream(up, timeout=7):
 
 
 def pick_best_proxies(candidates, top=6, workers=24, timeout=7,
-                      log=lambda s: None, progress=None):
-    """Параллельная проверка кандидатов; возврат живых, отсортированных по ping."""
+                      log=lambda s: None, progress=None, retries=1):
+    """Параллельная проверка кандидатов; возврат живых, отсортированных по ping.
+    retries: повторные попытки для кандидатов (сети бывают «флапающие»)."""
     alive = []
     total = len(candidates)
     if not total:
@@ -677,7 +679,12 @@ def pick_best_proxies(candidates, top=6, workers=24, timeout=7,
     done = [0]
 
     def job(p):
-        p.ping = probe_upstream(p, timeout)
+        p.ping = None
+        for _ in range(max(1, retries)):
+            p.ping = probe_upstream(p, timeout)
+            if p.ping is not None:
+                break
+            time.sleep(0.4)
         with _counter_lock:
             done[0] += 1
             if progress:

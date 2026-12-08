@@ -53,16 +53,31 @@ C_GREY = "#565d66"
 FONT_STACK = ["Segoe UI", "SF Pro Text", "Noto Sans", "DejaVu Sans"]
 
 
+def _has_cyrillic(fam):
+    """Фактическая проверка: рисует ли шрифт кириллицу (у шрифтов без
+    нужных глифов все «недостающие» символы имеют одинаковую ширину)."""
+    try:
+        f = tkfont.Font(family=fam, size=12)
+        return (f.measure("Ш") != f.measure("Ж")
+                or f.measure("ы") != f.measure("и"))
+    except Exception:
+        return False
+
+
 def pick_font():
     try:
         have = {f.lower(): f for f in tkfont.families()}
         for name in FONT_STACK:
-            if name.lower() in have:
+            if name.lower() in have and _has_cyrillic(have[name.lower()]):
                 return have[name.lower()]
+        # X core fonts: семейства могут не попадать в families(),
+        # но отрисовываться по имени — проверяем фактический рендер
         for name in FONT_STACK:
-            f = tkfont.Font(family=name, size=10)
-            if f.measure("Тест") > 20:
+            if _has_cyrillic(name):
                 return name
+        for fam in sorted(have.values()):
+            if _has_cyrillic(fam):
+                return fam
     except Exception:
         pass
     return "TkDefaultFont"
