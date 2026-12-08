@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TELEGATE 1.1 — минимальный локальный прокси-клиент для Telegram.
+TELEGATE 1.3 — минимальный локальный прокси-клиент для Telegram.
 
-Как в «оригинале»: выбрал режим (SOCKS5 / MTProxy) → «Запустить» →
-«Открыть в Telegram». Всё остальное — автоматически: автоподбор лучшего
-публичного MTProxy-сервера по задержке, DNS через DoH, свёртывание в трей
-и автозапуск с Windows. Ядро — tgproxy_core.py (обфускация 2, FakeTLS,
-SOCKS5 + DoH), математика сверена с эталонами mtprotoproxy / Telethon.
+Как в «оригинале» (TgWsProxy): выбрал режим (SOCKS5 / MTProxy) →
+«Запустить» → «Открыть в Telegram». Главное в 1.3 — подмена соединений
+к дата-центрам на веб-релеи Telegram (wss://kws{dc}.web.telegram.org):
+для сети это обычный HTTPS, работает даже при блокировке Telegram по IP.
+Дальше по цепочке — публичные MTProxy (FakeTLS/CDN первыми) и прямой
+канал. DNS через DoH, трей, автозапуск. Ядро — tgproxy_core.py.
 """
 
 import json
@@ -24,7 +25,7 @@ import tkinter.font as tkfont
 import tgproxy_core as core
 
 APP_NAME = "TELEGATE"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 DEFAULT_PORT = 1353
 IS_WINDOWS = (sys.platform == "win32")
 
@@ -276,7 +277,9 @@ class Engine:
         self.server_name = ""
         self.server_ping = None
         self.dc_ok = None               # прямой доступ к Telegram (диагностика)
+        self.wss_info = None            # итог probe_wss_relays
         self._gen = 0                   # номер сессии запуска
+        self._scan_cancel = threading.Event()
 
     def _post(self, **kw):
         self.ui_queue.put(kw)
@@ -304,9 +307,9 @@ class Engine:
                           "работает (%d мс)" % ping)
             else:
                 self._log("Диагностика: прямой MTProto к Telegram-DC — "
-                          "НЕ РАБОТАЕТ (%s). Сеть блокирует прямой доступ "
-                          "к Telegram: SOCKS5-режим без обходчика DPI не "
-                          "заработает." % why)
+                          "НЕ РАБОТАЕТ (%s). Прямой путь закрыт сетью — "
+                          "будет работать подмена DC -> WSS-релей "
+                          "(SOCKS5-режим) или публичные MTProxy." % why)
         except Exception as e:  # noqa: BLE001
             self.dc_ok = None
             self._log("Диагностика DC не удалась: %r" % e)
@@ -316,6 +319,7 @@ class Engine:
         self.mode = mode
         self.secret = secret
         self._gen += 1
+        self._scan_cancel = threading.Event()
         gen = self._gen
         self.state = "starting"
         self.port = core.free_port("127.0.0.1", DEFAULT_PORT)
@@ -332,6 +336,7 @@ class Engine:
 
     def stop(self):
         self._gen += 1
+        self._scan_cancel.set()         # устаревшие сканы прекращаются
         if self.server:
             try:
                 self.server.stop()
@@ -360,54 +365,77 @@ class Engine:
             return
         self.server = srv
         self.link = core.tg_socks_link("127.0.0.1", self.port)
-        self.server_name = "прямой канал + DNS (DoH с фолбэками)"
+        self.server_name = "подмена DC -> WSS-релей + DoH"
         self.server_ping = None
         self.state = "running"
         self._post(ev="running", port=self.port, link=self.link,
                    name=self.server_name, ping=None)
+        threading.Thread(target=self._probe_wss, args=(gen,),
+                         daemon=True, name="telegate-wssprobe").start()
+
+    def _probe_wss(self, gen):
+        """Проверка веб-релеев: доступна ли подмена DC в этой сети."""
+        res = core.probe_wss_relays(dcs=(1, 2, 3, 4, 5), log=self._log)
+        if gen != self._gen:
+            return
+        self.wss_info = res
+        good, blocked, dead = [], [], []
+        for dc, (st, _ip, _ms) in res.items():
+            if st == "ok":
+                good.append(dc)
+            elif st == "mtproto-blocked":
+                blocked.append(dc)
+            elif st == "fail":
+                dead.append(dc)
+        parts = []
+        if good:
+            parts.append("подмена работает для DC%s"
+                         % ", ".join(str(d) for d in good))
+        if blocked:
+            parts.append("релеи DC%s отвечают -404 (Telegram режет MTProto "
+                         "с этого IP)" % ", ".join(str(d) for d in blocked))
+        if dead:
+            parts.append("релеи DC%s недоступны" % ", ".join(str(d) for d in dead))
+        if parts:
+            self._notify("WSS: " + "; ".join(parts))
 
     # ---- MTProxy ----------------------------------------------------------
 
     def _run_mtproxy(self, gen):
         log = self._log
         notify = self._notify
-        progress = lambda d, t: notify("Проверяю серверы: %d из %d…"
-                                       % (d, t))
+        cancel = self._scan_cancel
+
+        def progress(d, t):
+            if d == 1 or d == t or d % 25 == 0:
+                self._log("Проверяю серверы: %d из %d…" % (d, t))
 
         notify("Проверяю серверы из встроенного набора…")
         alive = core.pick_best_proxies(
             [core.Upstream(p.host, p.port, p.secret)
              for p in core.BUNDLED_FALLBACK],
             top=6, workers=12, timeout=8, log=log, progress=progress,
-            retries=2)
+            retries=2, cancel=cancel)
+        if gen != self._gen or cancel.is_set():
+            return
         if not alive:
             notify("Ищу серверы в открытых списках…")
             cands = core.fetch_public_proxies(timeout=8, log=log)
+            if gen != self._gen or cancel.is_set():
+                return
             if cands:
                 notify("Проверяю найденные серверы: %d шт…" % len(cands))
                 alive = core.pick_best_proxies(
                     cands, top=6, workers=48, timeout=8, log=log,
-                    progress=progress, retries=2)
+                    progress=progress, retries=2, cancel=cancel)
             else:
                 log("Ни один источник списков не ответил "
                     "(GitHub может быть заблокирован в вашей сети).")
-        if gen != self._gen:
-            return
-        if not alive:
-            self.state = "stopped"
-            if self.dc_ok is False:
-                text = ("Сеть блокирует и прямой доступ к Telegram, и все "
-                        "публичные MTProxy (TCP-таймауты). Включите свой "
-                        "zapret2 (или другой обходчик DPI) и нажмите "
-                        "«Запустить» снова — либо используйте режим SOCKS5 "
-                        "при работающем обходчике. Подробности: «журнал».")
-            else:
-                text = ("Живых MTProxy-серверов не нашлось — посмотрите "
-                        "причины: кнопка «журнал» внизу окна. Попробуйте "
-                        "режим SOCKS5.")
-            self._post(ev="error", text=text)
+        if gen != self._gen or cancel.is_set():
             return
 
+        # Сервер поднимаем всегда: главный путь теперь — веб-релей
+        # (подмена DC), публичные MTProxy — запасные апстримы.
         try:
             srv = core.MTProtoChainServer("127.0.0.1", self.port,
                                           self.secret, alive, log=log)
@@ -418,21 +446,33 @@ class Engine:
             return
         self.server = srv
         self.link = core.tg_proxy_link("127.0.0.1", self.port, self.secret)
-        self.server_name = "%s:%d" % (alive[0].host, alive[0].port)
-        self.server_ping = alive[0].ping
+        if alive:
+            self.server_name = "%s:%d" % (alive[0].host, alive[0].port)
+            self.server_ping = alive[0].ping
+        else:
+            self.server_name = "веб-релей (подмена DC), MTProxy не найдены"
+            self.server_ping = None
         self.state = "running"
         self._post(ev="running", port=self.port, link=self.link,
                    name=self.server_name, ping=self.server_ping)
+        if not alive:
+            self._notify("Живых MTProxy не нашлось — работает путь "
+                         "подмены DC через веб-релей")
+        threading.Thread(target=self._probe_wss, args=(gen,),
+                         daemon=True, name="telegate-wssprobe").start()
 
         # фоновое обновление списка: если найдём быстрее — подменим апстримы
         try:
             cands = core.fetch_public_proxies(timeout=8, log=log)
+            if gen != self._gen or cancel.is_set():
+                return
             if cands:
                 better = core.pick_best_proxies(
                     cands, top=6, workers=24, timeout=8, log=log,
                     progress=lambda d, t: log(
-                        "Обновляю список серверов: %d из %d…" % (d, t)),
-                    retries=1)
+                        "Обновляю список серверов: %d из %d…" % (d, t))
+                    if (d == 1 or d == t or d % 25 == 0) else None,
+                    retries=1, cancel=cancel)
             else:
                 better = []
             if gen == self._gen and self.server and better:
@@ -685,13 +725,14 @@ class App:
 
     def _apply_mode_desc(self):
         desc = {
-            "socks5": "Обычный прокси на этом компьютере: Telegram идёт через него "
-                      "напрямую, а DNS проверяется через DoH — защита от подмены "
-                      "DNS. Первый пакет соединений фрагментируется (анти-DPI). "
-                      "Если сеть блокирует Telegram по IP — нужен обходчик DPI.",
-            "mtproxy": "Локальный MTProxy-мост: приложение проверяет публичные "
-                       "сервера настоящим MTProto-handshake и подключает к лучшему. "
-                       "FakeTLS/CDN-серверы (через Cloudflare) идут первыми — они "
+            "socks5": "Рекомендуется. Соединения Telegram к дата-центрам подменяются "
+                      "на веб-релеи Telegram (wss://kws*.web.telegram.org) — для "
+                      "сети это обычный HTTPS к веб-версии, работает даже при "
+                      "блокировке Telegram по IP. DNS через DoH. Если релей "
+                      "недоступен — прямой канал.",
+            "mtproxy": "Мост MTProto: сначала тот же веб-релей (подмена DC), затем "
+                       "публичные MTProxy с настоящей проверкой MTProto-handshake. "
+                       "FakeTLS/CDN-серверы (через Cloudflare) идут первыми — "
                        "выглядят для DPI как обычный HTTPS.",
         }
         self.mode_desc.configure(text=desc.get(self.seg.value, ""))

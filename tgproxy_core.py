@@ -18,13 +18,16 @@ TELEGATE — ядро локального прокси для Telegram (без 
     фрейминг intermediate/secure.
 """
 
+import base64
 import collections
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
 import socket
+import ssl
 import struct
 import threading
 import time
@@ -155,7 +158,7 @@ def server_parse(wire, secret16):
     if tag not in (TAG_SECURE, TAG_INTERMEDIATE, TAG_ABRIDGED):
         return None
     dc_id = int.from_bytes(decrypted[60:62], "little", signed=True)
-    if not -100 < dc_id <= 1000:
+    if not -300 < dc_id <= 10003:
         return None
     return dec, enc, tag, dc_id
 
@@ -165,7 +168,7 @@ def server_parse(wire, secret16):
 # ----------------------------------------------------------------------------
 
 class Upstream:
-    __slots__ = ("host", "port", "secret", "ping", "via")
+    __slots__ = ("host", "port", "secret", "ping", "via", "via_port")
 
     def __init__(self, host, port, secret):
         self.host = host
@@ -173,6 +176,7 @@ class Upstream:
         self.secret = secret.strip()
         self.ping = None
         self.via = None               # IP, через который реально подключились
+        self.via_port = None
 
     @property
     def mode(self):
@@ -412,6 +416,392 @@ def _pump_split(src_read, dst_send, on_dead):
 
 
 # ----------------------------------------------------------------------------
+# WSS-релеи Telegram: подмена соединений к DC (механизм оригинального моста).
+# Telegram Desktop подключается к нам по SOCKS5 как к обычному DC, а мы
+# заворачиваем его MTProto-поток в WebSocket (wss://kws{dc}.web.telegram.org/
+# apiws) к веб-релеям Telegram — для DPI это обычный HTTPS к «веб-телеграму».
+# Формат первого кадра выверен по боевым мостам (обфускация без секрета,
+# raw-ключ из самого init; Sec-WebSocket-Protocol: binary).
+# ----------------------------------------------------------------------------
+
+DC_INFO_IPS = {
+    1: ("149.154.175.50", "149.154.175.53", "149.154.175.55"),
+    2: ("149.154.167.40", "149.154.167.41", "149.154.167.50", "149.154.167.51"),
+    3: ("149.154.175.100", "149.154.175.102"),
+    4: ("149.154.167.90", "149.154.167.91", "149.154.164.250"),
+    5: ("91.108.56.102", "91.108.56.130", "91.108.56.134", "91.108.56.149"),
+    203: ("91.105.192.100",),
+}
+
+_TG_NETS = [ipaddress.ip_network(n) for n in (
+    "149.154.160.0/20",       # основные DC (включая 175.x и 167.x)
+    "91.108.4.0/22", "91.108.8.0/22", "91.108.12.0/22",
+    "91.108.16.0/22", "91.108.20.0/22", "91.108.56.0/22",
+    "91.105.192.0/23",        # CDN-DC
+    "95.161.64.0/20",
+)]
+
+WSS_PATH = "/apiws"
+WSS_PATH_TEST = "/apiws_test"
+# Общий фронтенд веб-релеев (у части провайдеров жив только он) + родные IP
+WSS_COMMON_ENTRIES = ("149.154.167.220", "149.154.167.99",
+                      "149.154.174.100", "149.154.170.100")
+WSS_ENTRY_OVERRIDES = {2: "149.154.167.220", 4: "149.154.167.220"}
+# В песочнице/тестах можно отключить TLS (локальный ws://-мок)
+WSS_SECURE = True
+WSS_PORT_TLS = 443
+WSS_PORT_PLAIN = 80
+
+
+def is_telegram_ip(ip):
+    """Похоже ли это на продакшен-адрес Telegram (IPv4)."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if addr.version != 4:
+        return False
+    return any(addr in net for net in _TG_NETS)
+
+
+def ws_domain_list(dc, media):
+    """Кандидаты доменов релея для DC (медиа — через -1, с фолбэком)."""
+    if dc >= 100:                      # CDN-DC (203 и др.) идёт через DC2
+        dc = 2
+    if media:
+        return ["kws%d-1.web.telegram.org" % dc,
+                "kws%d.web.telegram.org" % dc]
+    return ["kws%d.web.telegram.org" % dc]
+
+
+_WSS_LOCK = threading.Lock()
+_WSS_ALIVE = {}        # dc -> (ip, domain, expires)
+_WSS_DEAD_UNTIL = {}   # (domain, path) -> ts — не долбить мёртвый релей
+
+
+def wss_alive_entry(dc):
+    with _WSS_LOCK:
+        hit = _WSS_ALIVE.get(dc)
+    if hit and hit[2] > time.time():
+        return hit[0], hit[1]
+    return None
+
+
+def wss_mark_alive(dc, ip, domain):
+    with _WSS_LOCK:
+        _WSS_ALIVE[dc] = (ip, domain, time.time() + 600)
+        _WSS_DEAD_UNTIL.pop((domain, WSS_PATH), None)
+        _WSS_DEAD_UNTIL.pop((domain, WSS_PATH_TEST), None)
+
+
+def wss_mark_dead(domain, path):
+    with _WSS_LOCK:
+        _WSS_DEAD_UNTIL[(domain, path)] = time.time() + 90
+
+
+def wss_is_dead(domain, path):
+    with _WSS_LOCK:
+        return _WSS_DEAD_UNTIL.get((domain, path), 0) > time.time()
+
+
+def wss_entry_candidates(dc, domain):
+    """Порядок попыток: живой кеш, оверрайд (как в оригинале), DNS, общие."""
+    ips = []
+    hit = wss_alive_entry(dc)
+    if hit and hit[1] == domain:
+        ips.append(hit[0])
+    over = WSS_ENTRY_OVERRIDES.get(dc)
+    if over:
+        ips.append(over)
+    resolver = upstream_resolver()
+    for ip in resolver.resolve(domain)[:2]:
+        if ip not in ips:
+            ips.append(ip)
+    for ip in WSS_COMMON_ENTRIES:
+        if ip not in ips:
+            ips.append(ip)
+    return ips[:5]
+
+
+def stream_init(tag, dc_idx):
+    """64-байтный init безсекретной обфускации (мы — «клиент-релей»).
+    Возврат (wire64, enc — шифруем дальше, dec — расшифровываем ответ)."""
+    while True:
+        rnd = bytearray(os.urandom(64))
+        if rnd[0] == 0xef or bytes(rnd[:4]) in _BAD_MAGIC:
+            continue
+        if bytes(rnd[4:8]) == b"\x00\x00\x00\x00":
+            continue
+        break
+    enc = Ctr(bytes(rnd[8:40]), bytes(rnd[40:56]))
+    rnd[56:60] = tag
+    rnd[60:62] = struct.pack("<h", dc_idx)
+    wire = bytes(rnd[:56]) + enc.encrypt(bytes(rnd))[56:]
+    rev = wire[8:56][::-1]
+    dec = Ctr(bytes(rev[:32]), bytes(rev[32:48]))
+    return wire, enc, dec
+
+
+def parse_stream_init(head):
+    """Разбор чужого init (Telegram Desktop шлёт его первым байтом в TCP).
+    Возврат dict(tag, dc_idx, media, test, dc) или None, если это не MTProto."""
+    if len(head) != 64:
+        return None
+    try:
+        plain = Ctr(bytes(head[8:40]), bytes(head[40:56])).encrypt(head)
+    except ValueError:
+        return None
+    tag = bytes(plain[56:60])
+    if tag not in (TAG_SECURE, TAG_INTERMEDIATE, TAG_ABRIDGED):
+        return None
+    dc_idx = int.from_bytes(plain[60:62], "little", signed=True)
+    dc = abs(dc_idx)
+    ok = (1 <= dc <= 5 or 100 <= dc <= 299 or 10000 < dc <= 10003)
+    if not ok:
+        return None
+    return {"tag": tag, "dc_idx": dc_idx, "dc": dc,
+            "media": dc_idx < 0, "test": dc >= 10000}
+
+
+class WssHandshakeError(Exception):
+    """Апгрейд WS не состоялся (404/302/…)."""
+
+    def __init__(self, status, line):
+        super().__init__("HTTP %s: %s" % (status, line))
+        self.status = status
+
+
+def _ws_mask(data, mask):
+    return bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+
+
+class WssRelay:
+    """Один мост к веб-релею: TLS + WS-апгрейд + двоичные кадры."""
+
+    __slots__ = ("sock", "_rx", "entry_ip", "domain")
+
+    def __init__(self):
+        self.sock = None
+        self._rx = bytearray()
+        self.entry_ip = None
+        self.domain = None
+
+    def open(self, entry_ip, domain, path=WSS_PATH, timeout=6, secure=None):
+        """TCP -> TLS (SNI=домен релея) -> WS-апгрейд. Возврат: мс."""
+        t0 = time.time()
+        secure = WSS_SECURE if secure is None else secure
+        raw = socket.create_connection(
+            (entry_ip, WSS_PORT_TLS if secure else WSS_PORT_PLAIN),
+            timeout=timeout)
+        raw.settimeout(timeout)
+        self.entry_ip = entry_ip
+        self.domain = domain
+        try:
+            if secure:
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                self.sock = ctx.wrap_socket(raw, server_hostname=domain)
+            else:
+                self.sock = raw
+            key = base64.b64encode(os.urandom(16)).decode()
+            req = ("GET %s HTTP/1.1\r\n"
+                   "Host: %s\r\n"
+                   "Upgrade: websocket\r\n"
+                   "Connection: Upgrade\r\n"
+                   "Sec-WebSocket-Key: %s\r\n"
+                   "Sec-WebSocket-Version: 13\r\n"
+                   "Sec-WebSocket-Protocol: binary\r\n\r\n"
+                   % (path, domain, key))
+            self.sock.sendall(req.encode())
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = self.sock.recv(4096)
+                if not chunk:
+                    raise ConnectionError("релей закрыл соединение при апгрейде")
+                buf += chunk
+                if len(buf) > 16384:
+                    raise ConnectionError("нет ответа на WS-апгрейд")
+            head, rest = buf.split(b"\r\n\r\n", 1)
+            first = head.split(b"\r\n")[0].decode("utf-8", "replace")
+            if "101" not in first.split(" ", 2)[1:2]:
+                raise WssHandshakeError(first.split(" ", 1)[0], first)
+            self._rx += rest
+            self.sock.settimeout(None)
+            return int((time.time() - t0) * 1000)
+        except BaseException:
+            self.close()
+            raise
+
+    def send(self, data):
+        """Двоичный кадр (клиент обязан маскировать)."""
+        mask = os.urandom(4)
+        n = len(data)
+        hdr = bytearray([0x82])
+        if n < 126:
+            hdr.append(0x80 | n)
+        elif n < 65536:
+            hdr.append(0x80 | 126)
+            hdr += struct.pack(">H", n)
+        else:
+            hdr.append(0x80 | 127)
+            hdr += struct.pack(">Q", n)
+        self.sock.sendall(bytes(hdr) + mask + _ws_mask(data, mask))
+
+    def recv(self, bufsize=65536):
+        """Полезная нагрузка очередного data-кадра; ping отвечает pong.
+        Чистое закрытие -> b\"\"."""
+        while True:
+            if len(self._rx) < 2:
+                chunk = self.sock.recv(65536)
+                if not chunk:
+                    return b""
+                self._rx += chunk
+                continue
+            b1, b2 = self._rx[0], self._rx[1]
+            op = b1 & 0x0F
+            ln = b2 & 0x7F
+            pos = 2
+            if ln == 126:
+                if len(self._rx) < 4:
+                    continue_chunk = self.sock.recv(65536)
+                    if not continue_chunk:
+                        return b""
+                    self._rx += continue_chunk
+                    continue
+                ln = int.from_bytes(self._rx[2:4], "big")
+                pos = 4
+            elif ln == 127:
+                if len(self._rx) < 10:
+                    continue_chunk = self.sock.recv(65536)
+                    if not continue_chunk:
+                        return b""
+                    self._rx += continue_chunk
+                    continue
+                ln = int.from_bytes(self._rx[2:10], "big")
+                pos = 10
+            if len(self._rx) < pos + ln:
+                chunk = self.sock.recv(max(65536, pos + ln - len(self._rx)))
+                if not chunk:
+                    return b""
+                self._rx += chunk
+                continue
+            payload = self._rx[pos:pos + ln]
+            del self._rx[:pos + ln]
+            if op in (1, 2):                       # text/binary
+                return bytes(payload)
+            if op == 9:                            # ping -> pong
+                try:
+                    m = os.urandom(4)
+                    self.sock.sendall(bytes([0x8A, 0x80 | len(payload)]) + m
+                                      + _ws_mask(payload, m))
+                except OSError:
+                    return b""
+                continue
+            if op == 8:                            # close
+                try:
+                    m = os.urandom(4)
+                    self.sock.sendall(b"\x88\x80" + m)
+                except OSError:
+                    pass
+                return b""
+            # pong (10) и прочие — пропускаем
+
+    def close(self):
+        try:
+            if self.sock:
+                self.sock.close()
+        except OSError:
+            pass
+        self.sock = None
+
+
+def transport_frame(tag, payload):
+    """MTProto-кадр под выбранный транспорт (для проб, не для моста)."""
+    if tag == TAG_ABRIDGED:
+        return bytes([len(payload) // 4]) + payload
+    if tag == TAG_SECURE:
+        pad = (16 - len(payload) % 16) % 16
+        return struct.pack("<i", len(payload) + pad) + payload + os.urandom(pad)
+    return struct.pack("<i", len(payload)) + payload
+
+
+def probe_wss_relay(dc, timeout=6, log=lambda s: None, media=False,
+                    roundtrip=True):
+    """Проверка релея одного DC: WS-апгрейд (+ опционально настоящий
+    MTProto-раундтрип req_pq -> res_pq через релей).
+    Возврат (статус, ip, мс | None): статус 'ok' | 'mtproto-blocked'
+    (релей отвечает -404: Telegram режет MTProto с этого IP — бывает
+    у датацентров) | 'ws-only' | 'fail'."""
+    path = WSS_PATH
+    tag = TAG_SECURE
+    tried = wss_entry_candidates(dc, ws_domain_list(dc, media)[0])
+    last_err = ""
+    for ip in tried:
+        relay = WssRelay()
+        try:
+            ms = relay.open(ip, ws_domain_list(dc, media)[0], path, timeout)
+        except (OSError, WssHandshakeError) as e:
+            last_err = str(e)
+            continue
+        if not roundtrip:
+            relay.close()
+            return "ws-only", ip, ms
+        try:
+            wire, enc, dec = stream_init(tag, dc if not media else -dc)
+            relay.send(wire)
+            relay.send(enc.encrypt(transport_frame(tag, _req_pq_payload())))
+            buf = bytearray()
+            deadline = time.time() + timeout
+            while time.time() < deadline:
+                data = relay.recv()
+                if not data:
+                    blocked = (len(buf) >= 8 and int.from_bytes(
+                        buf[4:8], "little", signed=True) == -404)
+                    return ("mtproto-blocked" if blocked else "ws-only"), ip, ms
+                buf += dec.decrypt(data)
+                if len(buf) >= 4:
+                    ln = int.from_bytes(buf[:4], "little") & 0x7FFFFFFF
+                    if 0 < ln <= 0x100000 and len(buf) >= 4 + ln:
+                        body = bytes(buf[4:4 + ln])
+                        if len(body) >= 24 and body[20:24] == b"\x63\x24\x16\x05":
+                            wss_mark_alive(dc, ip, ws_domain_list(dc, media)[0])
+                            return "ok", ip, ms
+                        return "mtproto-blocked", ip, ms
+            return "ws-only", ip, ms
+        except (OSError, ValueError) as e:
+            last_err = str(e)
+            continue
+        finally:
+            relay.close()
+    log("WSS: релей DC%d недоступен (%s)" % (dc, last_err or "нет адресов"))
+    return "fail", None, None
+
+
+def probe_wss_relays(dcs=(1, 2, 3, 4, 5), timeout=5, log=lambda s: None):
+    """Сводка по релеям всех основных DC (для диагностики в GUI)."""
+    out = {}
+    for dc in dcs:
+        status, ip, ms = probe_wss_relay(dc, timeout=timeout, log=log,
+                                         roundtrip=False)
+        out[dc] = (status, ip, ms)
+        if status in ("ok", "ws-only", "mtproto-blocked"):
+            log("WSS: релей kws%d доступен через %s (%d мс)"
+                % (dc, ip, ms or 0))
+            # краткий раундтрип — чтобы честно пометить «полностью рабочий»
+            st2, ip2, ms2 = probe_wss_relay(dc, timeout=timeout, log=lambda s: None,
+                                            roundtrip=True)
+            out[dc] = (st2, ip2, ms2)
+            if st2 == "ok":
+                log("WSS: kws%d — MTProto через релей работает (%s, %d мс)"
+                    % (dc, ip2, ms2 or 0))
+            elif st2 == "mtproto-blocked":
+                log("WSS: kws%d — релей доступен, но MTProto с этого IP "
+                    "Telegram отклоняет (-404)" % dc)
+    return out
+
+
+# ----------------------------------------------------------------------------
 # Адреса апстримов: DoH-резолв доменов + CDN-фронтинг FakeTLS
 # ----------------------------------------------------------------------------
 
@@ -430,24 +820,52 @@ def upstream_resolver():
         return _RESOLVER
 
 
+# Диапазоны edge-серверов Cloudflare (для CDN-фронтинга FakeTLS)
+_CF_NETS = [ipaddress.ip_network(n) for n in (
+    "104.16.0.0/13", "172.64.0.0/13", "131.0.72.0/22", "173.245.48.0/20",
+    "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18",
+    "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
+    "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15",
+)]
+# Порты, которые Cloudflare действительно проксирует по HTTPS
+CF_PORTS = (443, 2053, 2083, 2087, 2096, 8443)
+
+
+def _is_cf_ip(ip):
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return any(addr in net for net in _CF_NETS)
+
+
 def upstream_targets(up, detail=None):
-    """Список IP для подключения к апстриму. Порядок: сам host (IP или
-    DoH-резолв домена), затем — для FakeTLS — edge-IP домена из секрета
-    (CDN-фронтинг: к прокси за Cloudflare можно прийти на ЛЮБОЙ edge-IP
-    с правильным SNI, для DPI это обычный HTTPS к Cloudflare)."""
+    """Список пар (ip, порт) для подключения к апстриму. Порядок: сам host
+    (IP или DoH-резолв домена), затем — для FakeTLS — edge-IP домена из
+    секрета, но ТОЛЬКО если host — домен (за CDN). Камуфляж-записи с
+    сырцовым IP приходят напрямую на свой порт: edge Cloudflare чужие
+    порты (2525 и т.п.) не слушает, а CDN-порты приводит к 443/2053/…."""
     resolver = upstream_resolver()
-    targets = []
+    pairs = []
+
+    def add(ip, port):
+        if (ip, port) not in pairs:
+            pairs.append((ip, port))
+
     if _is_ip(up.host):
-        targets.append(up.host)
+        add(up.host, up.port)
     else:
-        targets.extend(resolver.resolve(up.host)[:2])
-    if up.mode == "tls":
+        for ip in resolver.resolve(up.host)[:2]:
+            add(ip, up.port)
+    if up.mode == "tls" and not _is_ip(up.host):
         for ip in resolver.resolve(up.domain)[:3]:
-            if ip not in targets:
-                targets.append(ip)
+            if _is_cf_ip(ip) and up.port not in CF_PORTS:
+                add(ip, 443)
+            else:
+                add(ip, up.port)
     if detail is not None:
-        detail["targets"] = targets
-    return targets or [up.host]
+        detail["targets"] = ["%s:%d" % p for p in pairs]
+    return pairs or [(up.host, up.port)]
 
 
 # ----------------------------------------------------------------------------
@@ -567,6 +985,26 @@ class DnsResolver:
         self.log = log
         self.doh_ok = None            # имя провайдера, который ответил
         self.udp_ok = False
+        self._ltime = 0.0             # прореживание DNS-лога при сканах
+        self._burst = 0
+        self._hidden = 0
+
+    def _llog(self, text):
+        """Не заливать журнал при массовых резолвах (скан списков)."""
+        now = time.time()
+        if now - self._ltime < 4:
+            self._burst += 1
+            if self._burst > 4:
+                self._hidden += 1
+                return
+        else:
+            if self._hidden:
+                self.log("DNS: … ещё %d разрешений скрыто (прореживание)"
+                         % self._hidden)
+                self._hidden = 0
+            self._burst = 0
+        self._ltime = now
+        self.log(text)
 
     def resolve(self, name):
         name = name.strip().rstrip(".")
@@ -598,9 +1036,9 @@ class DnsResolver:
             except OSError:
                 ips = []
         if how:
-            self.log("DNS: %s -> %s (%d адресов)" % (name, how, len(ips)))
+            self._llog("DNS: %s -> %s (%d адресов)" % (name, how, len(ips)))
         else:
-            self.log("DNS: %s -> не разрешился ни одним способом" % name)
+            self._llog("DNS: %s -> не разрешился ни одним способом" % name)
         if ips:
             with self.lock:
                 self.cache[name] = (time.time() + 600, ips)
@@ -647,9 +1085,9 @@ class Socks5Server:
 
     def _rlog(self, key, text):
         """Лог с подавлением повторов: одинаковые события — не чаще 1 раза
-        в 30 секунд (Telegram переподключается каждые 1-3 c)."""
+        в 60 секунд (Telegram переподключается каждые 1-3 c)."""
         now = time.time()
-        if now - self._logcache.get(key, 0) >= 30:
+        if now - self._logcache.get(key, 0) >= 60:
             self._logcache[key] = now
             self.log(text)
 
@@ -707,6 +1145,94 @@ class Socks5Server:
         conn.sendall(b"\x05\x00")  # без авторизации
         return True
 
+    def _peek_head(self, conn, want=64, timeout=3):
+        """Первые байты клиента (init обфускации Desktop шлёт сразу)."""
+        conn.settimeout(timeout)
+        buf = bytearray()
+        try:
+            while len(buf) < want:
+                chunk = conn.recv(want - len(buf))
+                if not chunk:
+                    break
+                buf += chunk
+        except OSError:
+            pass
+        finally:
+            conn.settimeout(None)
+        return bytes(buf)
+
+    def _wss_route(self, conn, head, parsed, host, port):
+        """Подмена: поток Desktop уходит в веб-релей Telegram (WSS).
+        Возврат True, если мост состоялся."""
+        dc_idx = parsed["dc_idx"]
+        dc = abs(dc_idx)
+        media = parsed["media"]
+        if dc >= 10000:                       # тестовые DC
+            dc -= 10000
+        path = WSS_PATH_TEST if parsed["test"] else WSS_PATH
+        for domain in ws_domain_list(dc, media):
+            if wss_is_dead(domain, path):
+                continue
+            for ip in wss_entry_candidates(dc, domain):
+                relay = WssRelay()
+                try:
+                    ms = relay.open(ip, domain, path, timeout=6)
+                except (OSError, WssHandshakeError) as e:
+                    self._rlog("wssfail:%s:%s" % (domain, ip),
+                               "WSS: %s через %s не поднялся (%s)"
+                               % (domain, ip, str(e)[:60]))
+                    continue
+                try:
+                    relay.send(head)          # init Desktop — первым кадром
+                except OSError:
+                    relay.close()
+                    continue
+                wss_mark_alive(dc, ip, domain)
+                self._rlog("wssok:%s" % domain,
+                           "SOCKS5: %s:%s -> wss://%s%s через %s (подмена DC%d%s, %d мс)"
+                           % (host, port, domain, path, ip, dc,
+                              " media" if media else "", ms))
+                dead = threading.Event()
+                relay_ref = relay
+
+                def up():
+                    try:
+                        while True:
+                            d = conn.recv(65536)
+                            if not d:
+                                break
+                            relay_ref.send(d)
+                    except (OSError, ValueError):
+                        pass
+                    finally:
+                        dead.set()
+
+                def down():
+                    try:
+                        while True:
+                            d = relay_ref.recv()
+                            if not d:
+                                break
+                            conn.sendall(d)
+                    except OSError:
+                        pass
+                    finally:
+                        dead.set()
+
+                t1 = threading.Thread(target=up, daemon=True)
+                t2 = threading.Thread(target=down, daemon=True)
+                t1.start()
+                t2.start()
+                t1.join()
+                relay_ref.close()             # разблокирует down, если он ещё ждёт
+                t2.join()
+                return True
+        wss_mark_dead(ws_domain_list(dc, media)[0], path)
+        self._rlog("wssdead:dc%d" % dc,
+                   "WSS: релеи DC%d недоступны — прямой канал "
+                   "(Telegram повторит попытки)" % dc)
+        return False
+
     def _relay_one(self, conn):
         """Один CONNECT-запрос (Telegram может переиспользовать соединение)."""
         head = _recv_exact(conn, 4)
@@ -739,12 +1265,28 @@ class Socks5Server:
             return None
         port = int.from_bytes(prt, "big")
 
+        # Подмена DC -> WSS-релей: цель — Telegram по 443. Отвечаем успехом
+        # СРАЗУ (клиент шлёт init только после ответа — иначе взаимная
+        # блокировка), читаем init обфускации; если это MTProto — мост в
+        # веб-релей. Не MTProto или релей недоступен — прямой канал,
+        # прочитанные байты отыгрываются первыми.
+        replied = False
+        buffered = b""
+        if port == 443 and is_telegram_ip(host):
+            conn.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+            replied = True
+            buffered = self._peek_head(conn, timeout=2)
+            parsed = parse_stream_init(buffered) if len(buffered) == 64 else None
+            if parsed and self._wss_route(conn, buffered, parsed, host, port):
+                return True
+
         dest = None
         addrs = [host] if _is_ip(host) else self.dns.resolve(host)
         if not addrs and not _is_ip(host):
             self._rlog("dns:%s:%s" % (host, port),
                        "SOCKS5: DNS не дал адресов для %s:%s" % (host, port))
-            conn.sendall(b"\x05\x01\x00\x01\x00\x00\x00\x00\x00\x00")
+            if not replied:
+                conn.sendall(b"\x05\x01\x00\x01\x00\x00\x00\x00\x00\x00")
             return True
         for ip in addrs[:4]:
             try:
@@ -758,15 +1300,23 @@ class Socks5Server:
         if dest is None:
             self._rlog("fail:%s:%s" % (host, port),
                        "SOCKS5: не удалось подключиться к %s:%s" % (host, port))
-            conn.sendall(b"\x05\x01\x00\x01\x00\x00\x00\x00\x00\x00")
+            if not replied:
+                conn.sendall(b"\x05\x01\x00\x01\x00\x00\x00\x00\x00\x00")
             return True
-        conn.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+        if not replied:
+            conn.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
         self._rlog("ok:%s:%s" % (host, port),
                    "SOCKS5: %s:%s — соединение установлено" % (host, port))
 
         dead = threading.Event()
 
         def up():
+            if buffered:
+                try:
+                    dest.sendall(buffered)    # отыгрыш прочитанного init
+                except OSError:
+                    dead.set()
+                    return
             # первый пакет клиента (ClientHello / obfuscated2) уходит
             # фрагментами — анти-DPI, содержимое не меняется
             _pump_split(lambda: conn.recv(65536),
@@ -828,21 +1378,28 @@ _JSON_URLS = [
 
 # Резервный набор (свежие записи открытых списков на момент сборки релиза;
 # каждая позиция всё равно проходит живую проверку при запуске приложения)
+# Свежий набор из открытых списков (2026-12-08): сначала FakeTLS-домены —
+# их можно пустить через edge Cloudflare, потом FakeTLS-IP на CDN-портах,
+# в конце классика. Живость проверяется уже на машине пользователя.
 BUNDLED_FALLBACK = [
-    Upstream("87.248.149.222", 8880, "dd1603010200010001fc030386e24c3add"),
-    Upstream("87.248.149.90", 2096, "79e344818749bd7ac519130220c25d09"),
-    Upstream("87.248.144.253", 2096, "79e344818749bd7ac519130220c25d09"),
-    Upstream("87.248.144.49", 2096, "79e344818749bd7ac519130220c25d09"),
-    Upstream("85.133.200.238", 443, "dd104462821249bd7ac519130220c25d09"),
-    Upstream("85.133.200.233", 443, "dd1603010200010001fc030386e24c3add"),
-    Upstream("176.65.135.69", 443, "dd79e7010200010007f0030386e24c3add"),
-    Upstream("109.70.74.231", 2525,
-             "ee0191a47b0c528db21b0b2010c0447f87"
-             "7777772e636c6f7564666c6172652e636f6d"),
-    Upstream("172.65.102.86", 25565, "79e344818749bd7ac519130220c25d09"),
-    Upstream("87.248.144.70", 2053, "79e344818749bd7ac519130220c25d09"),
-    Upstream("87.248.144.81", 2083, "79e344818749bd7ac519130220c25d09"),
-    Upstream("5.222.66.249", 443, "dd3718b864bc0ee3a16d91de0a56e8c9"),
+    Upstream("cdnbarrel.org", 443, "ee7e417407b715ff26d9fafff34e31a33b686f66662e7275"),
+    Upstream("owner-explain.top", 853, "ee54ce330e4690cc297d2b031ff3f288b06d742e616b656e61692e636c69636b"),
+    Upstream("tg.danvork.su", 443, "ee91c2a0aabb2de7154e28b743607b92b074672e64616e766f726b2e7375"),
+    Upstream("star.telehelp.top", 443, "eef42ca8b3d178e709b76b2be95c542f6864726976652e676f6f676c652e636f6d"),
+    Upstream("core.proxynet.one", 443, "ee4979a9ce2ee71a636dcf3b305825745a636f72652e70726f78796e65742e6f6e65"),
+    Upstream("lily.heronglade.space", 443, "ee69ddd419c3b2269c2959013a2265f734786170692e6f7a6f6e2e7275"),
+    Upstream("stargarden.ashwren.xyz", 443, "ee2b12b38a52dd2f28634ffe2c615f7165617669746f2e7275"),
+    Upstream("linenharbor.heronglade.space", 8443, "ee251f38427f89013b28f9114a754ee704786170692e6f7a6f6e2e7275"),
+    Upstream("pixelreed.heronglade.space", 8443, "ee6fadbef58a18996e50991bf44461d55f786170692e6f7a6f6e2e7275"),
+    Upstream("slatebay.ashwren.xyz", 443, "ee4744890f29a9d82cf4673d7fed152ea06f7a6f6e2e7275"),
+    Upstream("185.84.159.64", 443, "eeabb6f5983be9a75bf20027a8b61e3c76706c61792e676f6f676c652e636f6d"),
+    Upstream("134.209.179.191", 443, "eed47c55c3c8a7d3e27f361602410b6a583133342d3230392d3137392d3139312e73736c"),
+    Upstream("142.93.38.53", 443, "ee3713766cc275f0e2777575fbff5005953134322d39332d33382d35332e73736c69702e"),
+    Upstream("159.195.209.67", 443, "ee4fb200efee69e1483217f47443884045706574726f766963682e7275"),
+    Upstream("85.133.196.30", 8443, "104462821249bd7ac519130220c25d09"),
+    Upstream("85.133.200.149", 2053, "79e344818749bd7ac519130220c25d09"),
+    Upstream("melli.sincevidaokthen.co.uk", 8443, "838619267a919dacbdef5e65f34a1043"),
+    Upstream("135.181.213.126", 8443, "104462821249bd7ac519130220c25d09"),
 ]
 
 _TME_RE = re.compile(r"server=([^&\s]+)&port=(\d+)&secret=([0-9A-Za-z]+)")
@@ -921,12 +1478,12 @@ def probe_upstream(up, timeout=7, detail=None):
     Возвращает задержку в мс или None. Если передан detail (dict), в него
     записывается причина отказа — для лога."""
 
-    def attempt(ip):
-        """Одна попытка к конкретному IP. Возврат (мс|None, стадия, ошибка)."""
+    def attempt(pair):
+        """Одна попытка к конкретному (ip, порт). Возврат (мс|None, стадия, ошибка)."""
         t0 = time.time()
         sock = None
         try:
-            sock = socket.create_connection((ip, up.port), timeout=timeout)
+            sock = socket.create_connection(pair, timeout=timeout)
             sock.settimeout(timeout)
         except OSError as e:
             return None, "TCP", e
@@ -989,26 +1546,30 @@ def probe_upstream(up, timeout=7, detail=None):
 
     targets = upstream_targets(up, detail)
     stage, err = "TCP", "нет адресов"
-    for ip in targets:
-        ms, stage, err = attempt(ip)
+    for pair in targets:
+        ms, stage, err = attempt(pair)
         if ms is not None:
-            up.via = ip
+            up.via = pair[0]
+            up.via_port = pair[1]
             if detail is not None:
-                detail["via"] = ip
+                detail["via"] = "%s:%d" % pair
             return ms
         # при не-TCP отказе (TLS/протокол) другие цели не помогут — стоп
         if stage != "TCP":
             break
-    fail = {"stage": stage, "err": str(err), "ip": targets[0]}
+    fail = {"stage": stage, "err": str(err), "ip": "%s:%d" % targets[0]}
     if detail is not None:
         detail.update(fail)
     return None
 
 
 def pick_best_proxies(candidates, top=6, workers=24, timeout=7,
-                      log=lambda s: None, progress=None, retries=1):
+                      log=lambda s: None, progress=None, retries=1,
+                      cancel=None):
     """Параллельная проверка кандидатов; возврат живых, отсортированных по ping.
     retries: повторные попытки для кандидатов (сети бывают «флапающие»).
+    cancel: threading.Event — прервать скан (при остановке/перезапуске
+    прокси), чтобы устаревший результат не перезаписал свежий статус.
     Каждая проверка и сводка отказов пишутся в лог — по ним видно, что именно
     блокирует сеть (TCP / TLS / нет ответа)."""
     alive = []
@@ -1016,13 +1577,17 @@ def pick_best_proxies(candidates, top=6, workers=24, timeout=7,
     total = len(candidates)
     if not total:
         return alive
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     done = [0]
 
     def job(p):
+        if cancel is not None and cancel.is_set():
+            return
         p.ping = None
         d = {}
         for _ in range(max(1, retries)):
+            if cancel is not None and cancel.is_set():
+                return
             p.ping = probe_upstream(p, timeout, detail=d)
             if p.ping is not None:
                 break
@@ -1047,17 +1612,27 @@ def pick_best_proxies(candidates, top=6, workers=24, timeout=7,
     _counter_lock = threading.Lock()
     log("Проверяю %d серверов (таймаут %.0f c, до %d попыток на каждый)…"
         % (total, timeout, max(1, retries)))
+    stopped = False
     with ThreadPoolExecutor(max_workers=workers) as ex:
-        list(ex.map(job, candidates))
+        futs = [ex.submit(job, p) for p in candidates]
+        for _fut in as_completed(futs):
+            if cancel is not None and cancel.is_set():
+                stopped = True
+                break
+        if stopped:
+            for f in futs:
+                f.cancel()
+            log("Проверка остановлена (устаревший скан отменён)")
     # FakeTLS/CDN-серверы — первые: они выглядят для DPI как обычный HTTPS
     alive.sort(key=lambda p: (0 if p.mode == "tls" else 1, p.ping))
     if not alive and details:
         log("Все серверы недоступны. Причины (%d шт):" % len(details))
-        for line in details[:25]:
+        for line in details[:12]:
             log("  отказ: %s" % line)
-        if len(details) > 25:
-            log("  … и ещё %d" % (len(details) - 25))
-    log("Итог проверки: живых %d из %d" % (len(alive), total))
+        if len(details) > 12:
+            log("  … и ещё %d" % (len(details) - 12))
+    log("Итог проверки: живых %d из %d%s"
+        % (len(alive), total, " (скан прерван)" if stopped else ""))
     return alive[:top]
 
 
@@ -1166,6 +1741,72 @@ class MTProtoChainServer:
             threading.Thread(target=self._handle, args=(conn,),
                              daemon=True).start()
 
+    def _try_wss(self, conn, dec, enc, tag, dc_idx):
+        """Мост через веб-релей с перешифрованием: клиент (dd-секрет) ->
+        релей (обфускация без секрета). Возврат True, если мост состоялся."""
+        dc = abs(dc_idx)
+        media = dc_idx < 0
+        if dc >= 10000:
+            dc -= 10000
+        path = WSS_PATH_TEST if dc_idx >= 10000 else WSS_PATH
+        relay_dc = (-dc if media else dc)
+        relay_wire, tg_enc, tg_dec = stream_init(tag, relay_dc)
+        for domain in ws_domain_list(dc, media):
+            if wss_is_dead(domain, path):
+                continue
+            for ip in wss_entry_candidates(dc, domain):
+                relay = WssRelay()
+                try:
+                    ms = relay.open(ip, domain, path, timeout=6)
+                except (OSError, WssHandshakeError) as e:
+                    self.log("MTProto: WSS %s через %s не поднялся (%s)"
+                             % (domain, ip, str(e)[:60]))
+                    continue
+                try:
+                    relay.send(relay_wire)
+                except OSError:
+                    relay.close()
+                    continue
+                wss_mark_alive(dc, ip, domain)
+                self.log("MTProto: канал -> wss://%s%s через %s (подмена DC%d%s, %d мс)"
+                         % (domain, path, ip, dc, " media" if media else "", ms))
+                dead = threading.Event()
+
+                def up():
+                    try:
+                        while True:
+                            d = conn.recv(65536)
+                            if not d:
+                                break
+                            relay.send(tg_enc.encrypt(dec.decrypt(d)))
+                    except (OSError, ValueError):
+                        pass
+                    finally:
+                        dead.set()
+
+                def down():
+                    try:
+                        while True:
+                            d = relay.recv()
+                            if not d:
+                                break
+                            conn.sendall(enc.encrypt(tg_dec.decrypt(d)))
+                    except (OSError, ValueError):
+                        pass
+                    finally:
+                        dead.set()
+
+                t1 = threading.Thread(target=up, daemon=True)
+                t2 = threading.Thread(target=down, daemon=True)
+                t1.start()
+                t2.start()
+                t1.join()
+                relay.close()
+                t2.join()
+                return True
+        wss_mark_dead(ws_domain_list(dc, media)[0], path)
+        return False
+
     def _handle(self, conn):
         try:
             wire = _recv_exact(conn, 64)
@@ -1181,6 +1822,11 @@ class MTProtoChainServer:
                 return
             self.log("MTProto: клиент Telegram подключился (dc=%d)" % dc)
 
+            # сначала пробуем веб-релей (работает даже когда все апстримы
+            # заблокированы), затем — публичные MTProxy
+            if self._try_wss(conn, dec, enc, tag, dc):
+                return
+
             # пробуем до 3 апстримов подряд, пока один не поднимется
             up_conn = None
             for up in self.upstreams[:3]:
@@ -1188,20 +1834,19 @@ class MTProtoChainServer:
                 try:
                     # CDN-фронтинг: сначала IP, через который прошла проверка,
                     # затем host, затем edge-IP домена из секрета
-                    targets = ([up.via] if up.via else []) \
-                        + upstream_targets(up)
+                    targets = ([(up.via, up.via_port or up.port)]
+                               if up.via else []) + upstream_targets(up)
                     seen = []
-                    for ip in targets:
-                        if ip in seen:
+                    for pair in targets:
+                        if pair in seen:
                             continue
-                        seen.append(ip)
+                        seen.append(pair)
                         try:
-                            up_conn = socket.create_connection(
-                                (ip, up.port), timeout=8)
+                            up_conn = socket.create_connection(pair, timeout=8)
                             break
                         except OSError as e:
-                            self.log("MTProto: %s:%d через %s отказ (%s)"
-                                     % (up.host, up.port, ip, e))
+                            self.log("MTProto: %s:%d через %s:%d отказ (%s)"
+                                     % (up.host, up.port, pair[0], pair[1], e))
                     if up_conn is None:
                         raise OSError("нет доступных адресов")
                     up_conn.settimeout(None)
