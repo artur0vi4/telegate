@@ -795,7 +795,7 @@ class App:
             led(self.led, C_YELLOW)
             self.status_title.configure(text="Подготовка…")
             self.status_sub.configure(
-                text="проверяю серверы и поднимаю локальный прокси")
+                text="поднимаю локальный прокси и проверяю маршруты")
             self.btn_main.configure(text="Остановить", bg=C_FIELD,
                                     fg=C_TEXT)
             self._set_connected(False)
