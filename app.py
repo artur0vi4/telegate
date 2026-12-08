@@ -24,7 +24,7 @@ import tkinter.font as tkfont
 import tgproxy_core as core
 
 APP_NAME = "TELEGATE"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 DEFAULT_PORT = 1353
 IS_WINDOWS = (sys.platform == "win32")
 
@@ -32,6 +32,7 @@ CONFIG_DIR = (os.path.join(os.environ.get("APPDATA"), APP_NAME)
               if os.environ.get("APPDATA")
               else os.path.join(os.path.expanduser("~"), "." + APP_NAME.lower()))
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
+LOG_PATH = os.path.join(CONFIG_DIR, "telegate.log")
 
 # ---------------------------------------------------------------------------
 # Тема (в духе оригинального клиента: тёмно-серые карточки, циан, зелёный LED)
@@ -279,8 +280,31 @@ class Engine:
     def _post(self, **kw):
         self.ui_queue.put(kw)
 
+    def _log(self, text):
+        """Только в журнал (не мелькает в статусе)."""
+        core.LOG.write(text)
+
+    def _notify(self, text):
+        """В журнал и в статус-строку."""
+        core.LOG.write(text)
+        self._post(ev="note", text=text)
+
     def status(self):
         return self.state, self.mode, self.port, self.link
+
+    def _diag_dc(self):
+        """Пишет в журнал, отвечает ли Telegram напрямую (без прокси)."""
+        try:
+            ping, why = core.probe_dc_direct(timeout=6)
+            if ping is not None:
+                self._log("Диагностика: прямой MTProto к Telegram-DC — "
+                          "работает (%d мс)" % ping)
+            else:
+                self._log("Диагностика: прямой MTProto к Telegram-DC — "
+                          "НЕ РАБОТАЕТ (%s). Если и публичные прокси не "
+                          "отвечают, сеть блокирует MTProto целиком." % why)
+        except Exception as e:  # noqa: BLE001
+            self._log("Диагностика DC не удалась: %r" % e)
 
     def start(self, mode, secret):
         self.stop()
@@ -290,6 +314,7 @@ class Engine:
         gen = self._gen
         self.state = "starting"
         self.port = core.free_port("127.0.0.1", DEFAULT_PORT)
+        self._log("=== запуск: режим %s, порт %s ===" % (mode, self.port))
         self._post(ev="status", state="starting", mode=mode)
         if mode == "socks5":
             threading.Thread(target=self._run_socks5, args=(gen,),
@@ -297,13 +322,15 @@ class Engine:
         else:
             threading.Thread(target=self._run_mtproxy, args=(gen,),
                              daemon=True, name="telegate-start").start()
+        threading.Thread(target=self._diag_dc, daemon=True,
+                         name="telegate-diag").start()
 
     def stop(self):
         self._gen += 1
         if self.server:
             try:
                 self.server.stop()
-            except Exception:
+            except Exception:  # noqa: BLE001
                 pass
             self.server = None
         if self.state != "stopped":
@@ -314,10 +341,9 @@ class Engine:
 
     def _run_socks5(self, gen):
         try:
-            dns = core.DnsResolver(log=lambda s: self._post(ev="note", text=s))
+            dns = core.DnsResolver(log=self._log)
             srv = core.Socks5Server("127.0.0.1", self.port,
-                                    log=lambda s: self._post(ev="note", text=s),
-                                    dns=dns)
+                                    log=self._log, dns=dns)
             srv.start()
         except OSError as e:
             if gen == self._gen:
@@ -329,7 +355,7 @@ class Engine:
             return
         self.server = srv
         self.link = core.tg_socks_link("127.0.0.1", self.port)
-        self.server_name = "прямой канал + DoH-DNS"
+        self.server_name = "прямой канал + DNS (DoH с фолбэками)"
         self.server_ping = None
         self.state = "running"
         self._post(ev="running", port=self.port, link=self.link,
@@ -338,32 +364,41 @@ class Engine:
     # ---- MTProxy ----------------------------------------------------------
 
     def _run_mtproxy(self, gen):
-        notify = lambda s: self._post(ev="note", text=s)
+        log = self._log
+        notify = self._notify
+        progress = lambda d, t: notify("Проверяю серверы: %d из %d…"
+                                       % (d, t))
+
         notify("Проверяю серверы из встроенного набора…")
         alive = core.pick_best_proxies(
-            [core.Upstream(p.host, p.port, p.secret) for p in core.BUNDLED_FALLBACK],
-            top=6, workers=12, timeout=5, log=notify)
+            [core.Upstream(p.host, p.port, p.secret)
+             for p in core.BUNDLED_FALLBACK],
+            top=6, workers=12, timeout=8, log=log, progress=progress,
+            retries=2)
         if not alive:
             notify("Ищу серверы в открытых списках…")
-            cands = core.fetch_public_proxies(timeout=8, log=notify)
+            cands = core.fetch_public_proxies(timeout=8, log=log)
             if cands:
-                alive = core.pick_best_proxies(cands, top=6, workers=32,
-                                               timeout=6, log=notify,
-                                               progress=lambda d, t:
-                                               notify("Проверяю серверы: %d из %d…"
-                                                      % (d, t)))
+                notify("Проверяю найденные серверы: %d шт…" % len(cands))
+                alive = core.pick_best_proxies(
+                    cands, top=6, workers=48, timeout=8, log=log,
+                    progress=progress, retries=2)
+            else:
+                log("Ни один источник списков не ответил "
+                    "(GitHub может быть заблокирован в вашей сети).")
         if gen != self._gen:
             return
         if not alive:
             self.state = "stopped"
             self._post(ev="error",
                        text="Живых MTProxy-серверов не нашлось — "
-                            "попробуйте режим SOCKS5")
+                            "посмотрите причины: кнопка «Лог» внизу окна. "
+                            "Попробуйте режим SOCKS5.")
             return
 
         try:
             srv = core.MTProtoChainServer("127.0.0.1", self.port,
-                                          self.secret, alive, log=notify)
+                                          self.secret, alive, log=log)
             srv.start()
         except OSError as e:
             self._post(ev="error", text="Не удалось занять порт %s: %s"
@@ -379,12 +414,13 @@ class Engine:
 
         # фоновое обновление списка: если найдём быстрее — подменим апстримы
         try:
-            cands = core.fetch_public_proxies(timeout=8, log=notify)
+            cands = core.fetch_public_proxies(timeout=8, log=log)
             if cands:
                 better = core.pick_best_proxies(
-                    cands, top=6, workers=32, timeout=6, log=notify,
-                    progress=lambda d, t:
-                    notify("Обновляю список серверов: %d из %d…" % (d, t)))
+                    cands, top=6, workers=24, timeout=8, log=log,
+                    progress=lambda d, t: log(
+                        "Обновляю список серверов: %d из %d…" % (d, t)),
+                    retries=1)
             else:
                 better = []
             if gen == self._gen and self.server and better:
@@ -396,8 +432,8 @@ class Engine:
                     self._post(ev="running", port=self.port, link=self.link,
                                name=self.server_name, ping=self.server_ping,
                                note="Найден более быстрый сервер")
-        except Exception as e:
-            notify("Обновление списка не удалось: %s" % e)
+        except Exception as e:  # noqa: BLE001
+            log("Обновление списка не удалось: %r" % e)
 
 
 # ---------------------------------------------------------------------------
@@ -474,6 +510,9 @@ class App:
         self.engine = Engine(self.ui_queue)
         self.tray = None
         self.tray_notified = False
+        self.log_win = None
+
+        self._init_logging()
 
         root.title("%s %s" % (APP_NAME, APP_VERSION))
         root.configure(bg=C_BG)
@@ -491,6 +530,21 @@ class App:
         self.tg_auto.set(self.cfg.autoconnect)
         self.tg_autostart.set(self.cfg.autostart and IS_WINDOWS)
         self.tg_mintray.set(self.cfg.mintray)
+
+    def _init_logging(self):
+        """Журнал: файл рядом с настройками + буфер для окна «Лог»."""
+        core.init_log(LOG_PATH)
+        core.LOG.write("=== TELEGATE %s: запуск ===" % APP_VERSION)
+        core.LOG.write("python %s, платформа %s, exe: %s"
+                       % (sys.version.split()[0], sys.platform, sys.executable))
+        core.LOG.write("настройки: %s" % CONFIG_PATH)
+        core.LOG.write("шифрование MTProto: %s"
+                       % ("pycryptodome — ОК" if core.HAVE_CRYPTO
+                          else "pycryptodome НЕ НАЙДЕН — режим MTProxy не заработает!"))
+        warn = core.system_proxy_warning()
+        if warn:
+            core.LOG.write("ВНИМАНИЕ: в системе %s. TELEGATE его игнорирует, "
+                           "но Telegram может использовать свой." % warn)
 
     # ---- построение интерфейса -------------------------------------------
 
@@ -581,10 +635,16 @@ class App:
                          "закрытие окна оставляет прокси работать в трее",
                          "tg_mintray", self.cfg.mintray, self.on_mintray)
 
-        # --- строка событий
-        self.note = tk.Label(root, text="готово", bg=C_BG, fg=C_FAINT,
+        # --- строка событий + кнопка журнала
+        foot = tk.Frame(root, bg=C_BG)
+        foot.pack(fill="x", side="bottom", padx=20, pady=(0, 10))
+        self.note = tk.Label(foot, text="готово", bg=C_BG, fg=C_FAINT,
                              font=(f, 8), anchor="w")
-        self.note.pack(fill="x", padx=20, pady=(0, 10))
+        self.note.pack(side="left", fill="x", expand=True)
+        btn_log = tk.Label(foot, text="журнал", bg=C_BG, fg=C_CYAN,
+                           font=(f, 8, "underline"), cursor="hand2")
+        btn_log.pack(side="right")
+        btn_log.bind("<Button-1>", lambda _e: self.show_log())
 
     def _toggle_row(self, parent, title, sub, attr, initial, cb):
         f = self.font
@@ -678,6 +738,60 @@ class App:
     def _note(self, text):
         self.note.configure(text=text[:110])
 
+    # ---- журнал -------------------------------------------------------------
+
+    def show_log(self):
+        """Окно журнала: что происходило, кнопка «Скопировать» для отправки."""
+        if self.log_win is not None and self.log_win.winfo_exists():
+            self.log_win.lift()
+            self._refresh_log()
+            return
+        win = tk.Toplevel(self.root)
+        self.log_win = win
+        win.title("TELEGATE — журнал")
+        win.configure(bg=C_BG)
+        win.geometry("780x540")
+        win.transient(self.root)
+
+        bar = tk.Frame(win, bg=C_BG)
+        bar.pack(fill="x", padx=12, pady=(10, 6))
+        tk.Label(bar, text="Файл журнала: %s" % core.LOG.path, bg=C_BG,
+                 fg=C_FAINT, font=(self.font, 8), anchor="w").pack(
+            side="left", fill="x", expand=True)
+        BigButton(bar, "Скопировать всё", C_FIELD, C_TEXT, self.font,
+                  self._copy_log, pad=(12, 6)).pack(side="right")
+        BigButton(bar, "Обновить", C_FIELD, C_TEXT, self.font,
+                  self._refresh_log, pad=(12, 6)).pack(side="right", padx=(0, 8))
+
+        frame = tk.Frame(win, bg=C_BG)
+        frame.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        scroll = tk.Scrollbar(frame)
+        scroll.pack(side="right", fill="y")
+        self.log_text = tk.Text(frame, bg="#101216", fg=C_TEXT,
+                                insertbackground=C_TEXT,
+                                font=("Courier New", 9) if IS_WINDOWS
+                                else ("DejaVu Sans Mono", 9),
+                                wrap="word", state="disabled",
+                                relief="flat", padx=10, pady=8,
+                                yscrollcommand=scroll.set)
+        self.log_text.pack(side="left", fill="both", expand=True)
+        scroll.configure(command=self.log_text.yview)
+        self._refresh_log()
+
+    def _refresh_log(self):
+        if not hasattr(self, "log_text"):
+            return
+        self.log_text.configure(state="normal")
+        self.log_text.delete("1.0", "end")
+        self.log_text.insert("1.0", core.LOG.text() or "(журнал пуст)")
+        self.log_text.configure(state="disabled")
+        self.log_text.see("end")
+
+    def _copy_log(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(core.LOG.text())
+        self._note("Журнал скопирован — вставьте его в сообщение разработчику")
+
     # ---- события движка ----------------------------------------------------
 
     def _poll(self):
@@ -742,6 +856,7 @@ class App:
         self.btn_main.configure(text="Запустить", bg="#238636", fg="#0b1c10")
         self._set_connected(False)
         self._note(text)
+        core.LOG.write("ОШИБКА: %s" % text)
 
     # ---- трей ---------------------------------------------------------------
 

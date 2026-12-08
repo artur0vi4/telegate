@@ -18,6 +18,7 @@ TELEGATE — ядро локального прокси для Telegram (без 
     фрейминг intermediate/secure.
 """
 
+import collections
 import hashlib
 import hmac
 import json
@@ -34,6 +35,61 @@ try:
     HAVE_CRYPTO = True
 except ImportError:
     HAVE_CRYPTO = False
+
+
+# ----------------------------------------------------------------------------
+# Лог: файл + кольцевой буфер последних строк (для окна «Лог» в GUI)
+# ----------------------------------------------------------------------------
+
+class Logger:
+    """Потокобезопасный лог. Всё сетевое ядро пишет сюда; GUI показывает
+    буфер в окне «Лог», файл лежит рядом с настройками."""
+
+    def __init__(self, path=None, capacity=900):
+        self._lock = threading.Lock()
+        self._lines = collections.deque(maxlen=capacity)
+        self._file = None
+        self._path = None
+        if path:
+            self.set_path(path)
+
+    def set_path(self, path):
+        with self._lock:
+            self._path = path
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                if os.path.exists(path) and os.path.getsize(path) > 512 * 1024:
+                    os.remove(path)          # не даём логу расти бесконечно
+                self._file = open(path, "a", encoding="utf-8", buffering=1)
+            except OSError:
+                self._file = None
+
+    @property
+    def path(self):
+        with self._lock:
+            return self._path
+
+    def write(self, text):
+        line = "[%s] %s" % (time.strftime("%H:%M:%S"), str(text))
+        with self._lock:
+            self._lines.append(line)
+            if self._file:
+                try:
+                    self._file.write(line + "\n")
+                except OSError:
+                    pass
+
+    def text(self):
+        with self._lock:
+            return "\n".join(self._lines)
+
+
+LOG = Logger()
+
+
+def init_log(path):
+    LOG.set_path(path)
+    return LOG
 
 
 # ----------------------------------------------------------------------------
@@ -292,14 +348,122 @@ def _pump(src_read, dst_send, transform, on_dead):
 
 
 # ----------------------------------------------------------------------------
-# DoH-резолвер (DNS не зависит от системного — важно при подмене DNS)
+# HTTP без системного прокси (мёртвый прокси в реестре Windows не должен
+# убивать DoH и списки) + DoH-резолвер с фолбэками
 # ----------------------------------------------------------------------------
 
+_OPENER = None
+_OPENER_LOCK = threading.Lock()
+
+
+def http_open(req, timeout):
+    """urlopen БЕЗ системного прокси и с понятным таймаутом."""
+    global _OPENER
+    with _OPENER_LOCK:
+        if _OPENER is None:
+            _OPENER = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}))   # пусто = напрямую
+        return _OPENER.open(req, timeout=timeout)
+
+
+def system_proxy_warning():
+    """Возвращает текст, если в системе прописан прокси (тогда другие
+    программы могут ломаться — но мы сами уже его игнорируем)."""
+    try:
+        proxies = urllib.request.getproxies()
+        if proxies:
+            return "системный прокси: %s (игнорирую)" % ", ".join(proxies)
+    except Exception:
+        pass
+    return None
+
+
+class _UdpDns:
+    """Минимальный UDP-DNS клиент (A-запись) — фолбэк, если все DoH закрыты."""
+
+    SERVERS = ("8.8.8.8", "4.2.2.4", "1.1.1.1")
+
+    @classmethod
+    def resolve(cls, name, timeout=3):
+        txid = os.urandom(2)
+        q = (txid + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+             + b"".join(bytes([len(p)]) + p.encode() for p in name.split("."))
+             + b"\x00\x00\x01\x00\x01")
+        for srv in cls.SERVERS:
+            s = None
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                s.settimeout(timeout)
+                s.sendto(q, (srv, 53))
+                data, _addr = s.recvfrom(4096)
+                ips = cls._parse_a(data, txid)
+                if ips:
+                    return ips
+            except OSError:
+                continue
+            finally:
+                if s:
+                    try:
+                        s.close()
+                    except OSError:
+                        pass
+        return []
+
+    @staticmethod
+    def _skip_name(data, pos):
+        """Пропуск QNAME/NAME в DNS-сообщении; возврат позиции после имени."""
+        while pos < len(data):
+            ln = data[pos]
+            if ln & 0xC0 == 0xC0:          # указатель на имя
+                return pos + 2
+            if ln == 0:
+                return pos + 1
+            pos += 1 + ln
+        return pos
+
+    @classmethod
+    def _parse_a(cls, data, txid):
+        try:
+            if len(data) < 12 or data[:2] != txid:
+                return []
+            qd = int.from_bytes(data[4:6], "big")
+            an = int.from_bytes(data[6:8], "big")
+            pos = cls._skip_name(data, 12) + 4   # вопрос: имя + qtype + qclass
+            ips = []
+            for _ in range(an):
+                pos = cls._skip_name(data, pos)
+                if pos + 10 > len(data):
+                    break
+                typ = int.from_bytes(data[pos:pos + 2], "big")
+                rdlen = int.from_bytes(data[pos + 8:pos + 10], "big")
+                rdata = data[pos + 10:pos + 10 + rdlen]
+                pos += 10 + rdlen
+                if typ == 1 and rdlen == 4:
+                    ips.append(socket.inet_ntoa(rdata))
+            return ips
+        except (IndexError, OSError, ValueError):
+            return []
+
+
 class DnsResolver:
+    # DoH-провайдеры по IP (сам запрос DoH не требует DNS)
+    DOH = [
+        ("Cloudflare", "https://1.1.1.1/dns-query?name=%s&type=A",
+         "application/dns-json"),
+        ("Google", "https://8.8.8.8/resolve?name=%s&type=A",
+         "application/dns-json"),
+        ("Quad9", "https://9.9.9.9:5053/dns-query?name=%s&type=A",
+         "application/dns-json"),
+        ("Яндекс", "https://77.88.8.8/resolve?name=%s&type=A",
+         "application/dns-json"),
+    ]
+
     def __init__(self, log=lambda s: None):
         self.cache = {}
         self.lock = threading.Lock()
         self.log = log
+        self.doh_ok = None            # имя провайдера, который ответил
+        self.udp_ok = False
 
     def resolve(self, name):
         name = name.strip().rstrip(".")
@@ -311,16 +475,29 @@ class DnsResolver:
             hit = self.cache.get(name)
         if hit and hit[0] > time.time():
             return hit[1]
-        ips = self._doh(name, "https://1.1.1.1/dns-query?name=%s&type=A" % name,
-                        accept="application/dns-json")
+
+        ips, how = [], None
+        for pname, url, accept in self.DOH:
+            ips = self._doh(name, url % name, accept)
+            if ips:
+                how = "DoH " + pname
+                self.doh_ok = pname
+                break
         if not ips:
-            ips = self._doh(name, "https://8.8.8.8/resolve?name=%s&type=A" % name,
-                            accept="application/dns-json")
+            ips = _UdpDns.resolve(name)
+            if ips:
+                how = "UDP 8.8.8.8/4.2.2.4"
+                self.udp_ok = True
         if not ips:
             try:
                 ips = sorted({ai[4][0] for ai in socket.getaddrinfo(name, 0, socket.AF_INET)})
+                how = "системный DNS"
             except OSError:
                 ips = []
+        if how:
+            self.log("DNS: %s -> %s (%d адресов)" % (name, how, len(ips)))
+        else:
+            self.log("DNS: %s -> не разрешился ни одним способом" % name)
         if ips:
             with self.lock:
                 self.cache[name] = (time.time() + 600, ips)
@@ -331,7 +508,7 @@ class DnsResolver:
         try:
             req = urllib.request.Request(url, headers={
                 "accept": accept, "user-agent": "Telegate/1.1"})
-            with urllib.request.urlopen(req, timeout=5) as r:
+            with http_open(req, timeout=5) as r:
                 data = json.loads(r.read().decode())
             return [a["data"] for a in data.get("Answer", [])
                     if a.get("type") == 1 and re.match(r"^\d+\.\d+\.\d+\.\d+$", a.get("data", ""))]
@@ -452,11 +629,16 @@ class Socks5Server:
 
         dest = None
         addrs = [host] if _is_ip(host) else self.dns.resolve(host)
+        if not addrs and not _is_ip(host):
+            self.log("SOCKS5: DNS не дал адресов для %s:%s" % (host, port))
+            conn.sendall(b"\x05\x01\x00\x01\x00\x00\x00\x00\x00\x00")
+            return True
         for ip in addrs[:4]:
             try:
                 dest = socket.create_connection((ip, port), timeout=8)
                 break
-            except OSError:
+            except OSError as e:
+                self.log("SOCKS5: %s:%s -> %s отказ (%s)" % (host, port, ip, e))
                 continue
         if dest is None:
             self.log("SOCKS5: не удалось подключиться к %s:%s" % (host, port))
@@ -502,11 +684,23 @@ class Socks5Server:
 # Списки публичных MTProto-прокси
 # ----------------------------------------------------------------------------
 
+# GitHub + его CDN-зеркала (raw.githubusercontent.com часто заблокирован,
+# а cdn.jsdelivr.net продолжает работать)
 _LIST_URLS = [
-    "https://raw.githubusercontent.com/SoliSpirit/mtproto/master/all_proxies.txt",
-    "https://raw.githubusercontent.com/SoliSpirit/mtproto/master/verified.txt",
-    "https://raw.githubusercontent.com/ALIILAPRO/MTProtoProxy/main/mtproto.txt",
-    "https://raw.githubusercontent.com/Grim1313/mtproto-for-telegram/master/all_proxies.txt",
+    ("GitHub SoliSpirit (all)",
+     "https://raw.githubusercontent.com/SoliSpirit/mtproto/master/all_proxies.txt"),
+    ("jsDelivr SoliSpirit (all)",
+     "https://cdn.jsdelivr.net/gh/SoliSpirit/mtproto@master/all_proxies.txt"),
+    ("GitHub SoliSpirit (verified)",
+     "https://raw.githubusercontent.com/SoliSpirit/mtproto/master/verified.txt"),
+    ("jsDelivr SoliSpirit (verified)",
+     "https://cdn.jsdelivr.net/gh/SoliSpirit/mtproto@master/verified.txt"),
+    ("GitHub ALIILAPRO",
+     "https://raw.githubusercontent.com/ALIILAPRO/MTProtoProxy/main/mtproto.txt"),
+    ("jsDelivr ALIILAPRO",
+     "https://cdn.jsdelivr.net/gh/ALIILAPRO/MTProtoProxy@main/mtproto.txt"),
+    ("GitHub Grim1313",
+     "https://raw.githubusercontent.com/Grim1313/mtproto-for-telegram/master/all_proxies.txt"),
 ]
 
 # JSON-источники (mtpro.xyz: [{"host":..,"port":..,"secret":..}, ..])
@@ -525,7 +719,9 @@ BUNDLED_FALLBACK = [
     Upstream("85.133.200.233", 443, "dd1603010200010001fc030386e24c3add"),
     Upstream("176.65.135.69", 443, "dd79e7010200010007f0030386e24c3add"),
     Upstream("109.70.74.231", 2525,
-             "ee0191a47b0c528db21b0b2010c0447f8777777 2e636c6f7564666c6172652e636f6d".replace(" ", "")),    Upstream("172.65.102.86", 25565, "79e344818749bd7ac519130220c25d09"),
+             "ee0191a47b0c528db21b0b2010c0447f"
+             "7777772e636c6f7564666c6172652e636f6d"),
+    Upstream("172.65.102.86", 25565, "79e344818749bd7ac519130220c25d09"),
     Upstream("87.248.144.70", 2053, "79e344818749bd7ac519130220c25d09"),
     Upstream("87.248.144.81", 2083, "79e344818749bd7ac519130220c25d09"),
     Upstream("5.222.66.249", 443, "dd3718b864bc0ee3a16d91de0a56e8c9"),
@@ -564,28 +760,27 @@ def fetch_public_proxies(timeout=8, log=lambda s: None):
         for p in found:
             cands.setdefault((p.host, p.port, p.secret.lower()), p)
 
-    for url in _LIST_URLS:
+    for name, url in _LIST_URLS:
         try:
             req = urllib.request.Request(url, headers={
                 "user-agent": "Telegate/1.1"})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                add(parse_proxy_lines(r.read().decode("utf-8", "replace")),
-                    url.rsplit("/", 2)[-2])
+            with http_open(req, timeout=timeout) as r:
+                add(parse_proxy_lines(r.read().decode("utf-8", "replace")), name)
         except Exception as e:
-            log("Список %s недоступен (%s)" % (url.rsplit("/", 2)[-2], e))
+            log("Список %s недоступен (%s)" % (name, e))
     for url in _JSON_URLS:
         try:
             req = urllib.request.Request(url, headers={
                 "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
                 "accept": "application/json"})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
+            with http_open(req, timeout=timeout) as r:
                 add(parse_proxy_json(r.read().decode("utf-8", "replace")),
                     url.split("/")[2])
         except Exception as e:
             log("Список %s недоступен (%s)" % (url.split("/")[2], e))
-    if not cands:
-        for p in BUNDLED_FALLBACK:
-            cands.setdefault((p.host, p.port, p.secret.lower()), p)
+    # встроенный набор проверяем всегда, даже если списки скачались
+    for p in BUNDLED_FALLBACK:
+        cands.setdefault((p.host, p.port, p.secret.lower()), p)
     return list(cands.values())
 
 
@@ -602,19 +797,28 @@ def _req_pq_payload():
     return msg
 
 
-def probe_upstream(up, timeout=7):
+def probe_upstream(up, timeout=7, detail=None):
     """Полная проверка: TCP -> (FakeTLS) -> obfuscated2 -> req_pq -> res_pq.
-    Возвращает задержку в мс или None."""
+    Возвращает задержку в мс или None. Если передан detail (dict), в него
+    записывается причина отказа — для лога."""
+    def fail(stage, err=""):
+        if detail is not None:
+            detail["stage"], detail["err"] = stage, str(err)
+        return None
+
     t0 = time.time()
     try:
         sock = socket.create_connection((up.host, up.port), timeout=timeout)
         sock.settimeout(timeout)
-    except OSError:
-        return None
+    except OSError as e:
+        return fail("TCP", e)
     try:
         tag = TAG_SECURE
         if up.mode == "tls":
-            FakeTLSClient.handshake(sock, up.aes_secret, up.domain)
+            try:
+                FakeTLSClient.handshake(sock, up.aes_secret, up.domain)
+            except (OSError, ValueError) as e:
+                return fail("TLS-рукопожатие", e)
             wire, enc, dec = client_init(up.aes_secret, 2, tag)
             FakeTLSClient(sock, up.aes_secret, up.domain).send(wire)
             rx = FakeTLSClient(sock, up.aes_secret, up.domain)
@@ -641,15 +845,15 @@ def probe_upstream(up, timeout=7):
         while len(buf) < need and time.time() < deadline:
             data = rx.recv(65536) if rx is not None else sock.recv(65536)
             if not data:
-                return None
+                return fail("соединение закрыто", "EOF после запроса")
             buf += dec.decrypt(data)
             if len(buf) >= 4:
                 ln = int.from_bytes(buf[:4], "little") & 0x7FFFFFFF
                 if ln <= 0 or ln > 0x100000:
-                    return None
+                    return fail("мусорный ответ", "len=%#x" % ln)
                 need = 4 + ln
         if len(buf) < need:
-            return None
+            return fail("нет ответа", "таймаут %.0f c" % timeout)
         body = bytes(buf[4:need])
         # payload = auth_key_id(8) msg_id(8) len(4) ctor(4) ...
         # жив только настоящий ResPQ (ctor 0x05162463); transport-ошибки
@@ -657,9 +861,9 @@ def probe_upstream(up, timeout=7):
         if len(body) >= 24 and body[:8] == b"\x00" * 8 \
                 and body[20:24] == b"\x63\x24\x16\x05":
             return int((time.time() - t0) * 1000)
-        return None
-    except (OSError, ValueError):
-        return None
+        return fail("не ResPQ", body[20:24].hex())
+    except (OSError, ValueError) as e:
+        return fail("ошибка сети", e)
     finally:
         try:
             sock.close()
@@ -670,8 +874,11 @@ def probe_upstream(up, timeout=7):
 def pick_best_proxies(candidates, top=6, workers=24, timeout=7,
                       log=lambda s: None, progress=None, retries=1):
     """Параллельная проверка кандидатов; возврат живых, отсортированных по ping.
-    retries: повторные попытки для кандидатов (сети бывают «флапающие»)."""
+    retries: повторные попытки для кандидатов (сети бывают «флапающие»).
+    Каждая проверка и сводка отказов пишутся в лог — по ним видно, что именно
+    блокирует сеть (TCP / TLS / нет ответа)."""
     alive = []
+    details = []
     total = len(candidates)
     if not total:
         return alive
@@ -680,13 +887,21 @@ def pick_best_proxies(candidates, top=6, workers=24, timeout=7,
 
     def job(p):
         p.ping = None
+        d = {}
         for _ in range(max(1, retries)):
-            p.ping = probe_upstream(p, timeout)
+            p.ping = probe_upstream(p, timeout, detail=d)
             if p.ping is not None:
                 break
             time.sleep(0.4)
         with _counter_lock:
             done[0] += 1
+            if p.ping is not None:
+                log("живой: %s:%s (%s, %d мс)"
+                    % (p.host, p.port, p.mode, p.ping))
+            else:
+                details.append("%s:%s [%s] %s: %s"
+                               % (p.host, p.port, p.mode,
+                                  d.get("stage", "?"), d.get("err", "")))
             if progress:
                 progress(done[0], total)
         if p.ping is not None:
@@ -694,12 +909,77 @@ def pick_best_proxies(candidates, top=6, workers=24, timeout=7,
                 alive.append(p)
 
     _counter_lock = threading.Lock()
-    log("Проверяю %d серверов…" % total)
+    log("Проверяю %d серверов (таймаут %.0f c, до %d попыток на каждый)…"
+        % (total, timeout, max(1, retries)))
     with ThreadPoolExecutor(max_workers=workers) as ex:
         list(ex.map(job, candidates))
     alive.sort(key=lambda p: p.ping)
-    log("Живых серверов: %d" % len(alive))
+    if not alive and details:
+        log("Все серверы недоступны. Причины (%d шт):" % len(details))
+        for line in details[:25]:
+            log("  отказ: %s" % line)
+        if len(details) > 25:
+            log("  … и ещё %d" % (len(details) - 25))
+    log("Итог проверки: живых %d из %d" % (len(alive), total))
     return alive[:top]
+
+
+# ----------------------------------------------------------------------------
+# Диагностика: прямой MTProto-доступ к Telegram (без прокси)
+# ----------------------------------------------------------------------------
+
+def probe_dc_direct(timeout=6, dc_host="149.154.167.51"):
+    """Проверяет, отвечает ли продакшен-DC на настоящий MTProto-handshake
+    (obfuscated2 + abridged, как это делает сам Telegram).
+    Возврат: (задержка мс | None, человекочитаемая причина)."""
+    t0 = time.time()
+    try:
+        sock = socket.create_connection((dc_host, 443), timeout=timeout)
+        sock.settimeout(timeout)
+    except OSError as e:
+        return None, "TCP: %s" % e
+    try:
+        while True:
+            rnd = bytearray(os.urandom(64))
+            if rnd[0] == 0xef or bytes(rnd[:4]) in _BAD_MAGIC:
+                continue
+            if bytes(rnd[4:8]) == b"\x00\x00\x00\x00":
+                continue
+            break
+        rnd[56:60] = TAG_ABRIDGED
+        enc = Ctr(bytes(rnd[8:40]), bytes(rnd[40:56]))
+        rev = rnd[55:7:-1]
+        dec = Ctr(bytes(rev[:32]), bytes(rev[32:48]))
+        sock.sendall(bytes(rnd[:56]) + enc.encrypt(bytes(rnd))[56:])
+
+        payload = _req_pq_payload()
+        frame = bytes([len(payload) // 4]) + payload      # abridged
+        sock.sendall(enc.encrypt(frame))
+
+        buf = bytearray()
+        deadline = time.time() + timeout
+        while len(buf) < 8 and time.time() < deadline:
+            d = sock.recv(4096)
+            if not d:
+                return None, "соединение закрыто без ответа"
+            buf += dec.decrypt(d)
+        if len(buf) < 8:
+            return None, "нет ответа (таймаут %.0f c)" % timeout
+        # abridged: первый байт — длина/4
+        n = buf[0]
+        if n and 4 * n <= len(buf) - 1:
+            body = bytes(buf[1:1 + 4 * n])
+            if len(body) >= 24 and body[20:24] == b"\x63\x24\x16\x05":
+                return int((time.time() - t0) * 1000), "ResPQ получен"
+            return None, "ответ не ResPQ (%s)" % body[20:24].hex()
+        return None, "короткий ответ %d байт" % len(buf)
+    except OSError as e:
+        return None, "ошибка: %s" % e
+    finally:
+        try:
+            sock.close()
+        except OSError:
+            pass
 
 
 # ----------------------------------------------------------------------------
@@ -762,6 +1042,7 @@ class MTProtoChainServer:
             if tag != TAG_SECURE:
                 self.log("MTProto: ожидался secure-фрейминг (dd-секрет)")
                 return
+            self.log("MTProto: клиент Telegram подключился (dc=%d)" % dc)
 
             # пробуем до 3 апстримов подряд, пока один не поднимется
             up_conn = None
