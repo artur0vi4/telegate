@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TELEGATE</string>
+    <string name="channel_name">TELEGATE VPN</string>
+    <string name="notif_title">TELEGATE работает</string>
+    <string name="notif_text">Трафик Telegram идёт через защищённые маршруты</string>
+    <string name="notif_stop">Остановить</string>
+    <string name="status_stopped">● Остановлен</string>
+    <string name="status_running">● Работает — только Telegram в туннеле</string>
+    <string name="start">Запустить</string>
+    <string name="stop">Остановить</string>
+    <string name="starting">Запускаю…</string>
+    <string name="vpn_denied">Согласие на VPN не выдано — запуск отменён</string>
+    <string name="strategy_label">Стратегия</string>
+    <string name="strategy_auto">Авто (WSS-релеи, фронты, прямой TCP)</string>
+    <string name="strategy_wss_only">Только WSS (без прямого TCP)</string>
+    <string name="autostart">Запускать при включении телефона</string>
+    <string name="traffic_fmt">Трафик: ↑ %1$s · ↓ %2$s</string>
+    <string name="logs_label">Журнал движка</string>
+    <string name="log_empty">Пусто — запустите прокси</string>
+    <string name="miui_button">Не запускается сам? (MIUI / Huawei)</string>
+    <string name="miui_title">Автозапуск на MIUI / Huawei</string>
+    <string name="miui_text">Китайские оболочки блокируют автозапуск приложений.
+На MIUI: Настройки → Приложения → TELEGATE → Автозапуск — включить; в «Экономии батареи» выбрать «Нет ограничений».
+На Huawei/EMUI: Настройки → Батарея → Запуск приложений → TELEGATE → включить «Автозапуск», «Косвенный запуск», «Работать в фоне».
+Без этого фоновый сервис убивается системой через несколько минут.</string>
+</resources>
