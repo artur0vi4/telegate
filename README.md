@@ -21,15 +21,15 @@ MTProto-пакеты и уходит маршрутами по очереди �
 
 | Остановлен | Работает · SOCKS5 |
 | --- | --- |
-| ![Остановлен](screenshots/01-dashboard.png) | ![Работает](screenshots/05-running-socks5.png) |
+| ![Остановлен](screenshots/01-dashboard.png?v=2) | ![Работает](screenshots/05-running-socks5.png?v=2) |
 
 | Запуск | Режим MTProxy |
 | --- | --- |
-| ![Запуск](screenshots/03-starting.png) | ![MTProxy](screenshots/02-mode-mtproxy.png) |
+| ![Запуск](screenshots/03-starting.png?v=2) | ![MTProxy](screenshots/02-mode-mtproxy.png?v=2) |
 
 | Журнал | MTProxy: движок запущен |
 | --- | --- |
-| ![Журнал](screenshots/07-log-window.png) | ![MTProxy запущен](screenshots/08-mtproxy-result.png) |
+| ![Журнал](screenshots/07-log-window.png?v=2) | ![MTProxy запущен](screenshots/08-mtproxy-result.png?v=2) |
 
 ## ✨ Возможности
 
