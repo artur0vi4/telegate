@@ -21,8 +21,8 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-
+      # SDK уже предустановлен на образе раннера (лицензии приняты);
+      # android-actions/setup-android@v3 падает на удалённом из репозитория пакете 'tools'
       - name: JVM-тесты движка (без эмулятора)
         run: ./gradlew :engine:test
 
