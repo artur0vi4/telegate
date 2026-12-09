@@ -5,7 +5,7 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2B-0b0f14?logo=windows&logoColor=white)
 ![Version](https://img.shields.io/badge/version-1.3.1-3fb950)
 
-**TELEGATE 1.3 «подмена DC»** — локальный прокси-клиент для Telegram в духе
+**TELEGATE 1.3.1 «подмена DC»** — локальный прокси-клиент для Telegram в духе
 оригинала: **выбрал режим → «Запустить» → «Открыть»**. Движок — перенос
 встроенного Telegram Proxy [zapretgui](https://git.zapret.moe/zapretdiscordyoutube/zapretgui)
 (MIT License © 2025-2026 censorliber): поток Telegram Desktop разбирается на

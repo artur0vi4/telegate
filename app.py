@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-TELEGATE 1.3 — минимальный локальный прокси-клиент для Telegram.
+TELEGATE 1.3.1 — минимальный локальный прокси-клиент для Telegram.
 
 Как в «оригинале»: выбрал режим (SOCKS5 / MTProxy) → «Запустить» →
 «Открыть в Telegram». Движок — точный перенос встроенного Telegram Proxy
