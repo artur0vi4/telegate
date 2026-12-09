@@ -24,9 +24,11 @@ jobs:
       # SDK уже предустановлен на образе раннера (лицензии приняты);
       # android-actions/setup-android@v3 падает на удалённом из репозитория пакете 'tools'
       - name: JVM-тесты движка (без эмулятора)
+        working-directory: android
         run: ./gradlew :engine:test
 
       - name: Сборка APK (release, подпись из репозитория)
+        working-directory: android
         run: ./gradlew :app:assembleRelease
 
       - name: Переименовать APK
