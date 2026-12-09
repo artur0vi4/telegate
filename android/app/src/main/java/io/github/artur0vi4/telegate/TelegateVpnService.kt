@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
 import hev.htproxy.TProxyService
+import kotlinx.coroutines.launch
 import io.github.artur0vi4.telegate.engine.Logger
 import io.github.artur0vi4.telegate.engine.Routes
 import io.github.artur0vi4.telegate.engine.TelegramProxy

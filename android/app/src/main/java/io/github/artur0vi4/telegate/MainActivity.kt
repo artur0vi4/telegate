@@ -114,8 +114,12 @@ class MainActivity : AppCompatActivity() {
         val file = java.io.File(filesDir, "engine.log")
         if (file.exists()) {
             val bytes = file.takeIf { it.length() > 32 * 1024 }?.let {
-                java.io.RandomAccessFile(it, "r").apply { seek(it.length() - 32 * 1024) }
-                    .readBytes()
+                java.io.RandomAccessFile(it, "r").use { raf ->
+                    raf.seek(it.length() - 32 * 1024)
+                    val buf = ByteArray(32 * 1024)
+                    raf.readFully(buf)
+                    buf
+                }
             } ?: file.readBytes()
             String(bytes, Charsets.UTF_8).takeLast(8000)
         } else getString(R.string.log_empty)
