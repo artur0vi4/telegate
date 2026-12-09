@@ -24,7 +24,8 @@ android {
     // libhev-socks5-tunnel.so содержит готовый JNI-слой (hev/htproxy/TProxyService).
     externalNativeBuild {
         ndkBuild {
-            path = file("tun2socks/Android.mk")
+            // подмодуль лежит рядом с app/, а не внутри него
+            path = file("../tun2socks/Android.mk")
         }
     }
 
