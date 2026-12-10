@@ -212,11 +212,19 @@ class TelegramSession(
                 while (!committedFlag && buffered > MAX_REPLAY_BYTES) {
                     kotlinx.coroutines.delay(50)
                 }
-                val data = io {
-                    conn.socket.soTimeout = 1000
-                    val buf = ByteArray(READ_CHUNK)
-                    val n = conn.input.read(buf)
-                    if (n < 0) null else buf.copyOf(n)
+                val data = try {
+                    io {
+                        conn.socket.soTimeout = 1000
+                        val buf = ByteArray(READ_CHUNK)
+                        val n = conn.input.read(buf)
+                        if (n < 0) null else buf.copyOf(n)
+                    }
+                } catch (_: SocketTimeoutException) {
+                    // тишина от клиента — норма: MTProto шлёт рывками, секундная
+                    // пауза не значит «соединение закрыто». Раньше исключение
+                    // проваливалось в catch(Exception) ниже и рвало релей —
+                    // Telegram бесконечно переподключался (~1 с на соединение).
+                    continue
                 }
                 if (data == null) break
                 if (data.isEmpty()) continue

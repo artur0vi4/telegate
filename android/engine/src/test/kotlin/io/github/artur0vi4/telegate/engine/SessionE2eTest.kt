@@ -90,6 +90,42 @@ class SessionE2eTest {
         assertTrue(relay.receivedPackets.any { it.size >= 28 })
     }
 
+    // ---- тест: тишина клиента > 1 c НЕ рвёт релей (регресс 1.1.3) ----
+
+    @Test
+    fun clientSilenceDoesNotKillRelay() {
+        val relay = register(MockWsRelay())
+        relay.start()
+        val dcMockPort = freePort()
+        startEngine(
+            TelegramProxy.EngineConfig(
+                host = "127.0.0.1",
+                port = freePort(),
+                poolSize = 0,
+                catalog = relayCatalog(relay.port),
+                dcEndpointOverrides = mapOf(2 to ("127.0.0.1" to dcMockPort)),
+                onLog = { println("ENG: $it") },
+            )
+        )
+        val client = TestClient(proxyPort)
+        client.connect("149.154.167.51", 443)
+        client.sendInitAndPacket(dc = 2, payload = ByteArray(28) { (it * 3).toByte() })
+        val first = client.readPacket(timeoutMs = 8000)
+        assertTrue(first.size >= 28, "первый ответ релея не дошёл")
+        // Пауза дольше soTimeout=1000 клиентского насоса: раньше SocketTimeoutException
+        // проваливался в catch(Exception), pumpClient умирал → релей закрывался →
+        // Telegram бесконечно переподключался (~1 с на соединение).
+        Thread.sleep(1500)
+        client.sendPacket(ByteArray(24) { (it * 7).toByte() })
+        val second = client.readPacket(timeoutMs = 8000)
+        assertTrue(
+            second.size >= 24,
+            "релей умер во время тишины клиента: пакет после паузы не дошёл",
+        )
+        client.close()
+        relay.waitForIdle()
+    }
+
     // ---- тест: релей и фронт недоступны — прямой TCP вывозит ----
 
     @Test
@@ -256,20 +292,30 @@ class SessionE2eTest {
                 }
                 val packet = firstPacket ?: return
                 synchronized(receivedPackets) { receivedPackets.add(packet) }
-                // отвечаем одним пакетом (например, «серверное» сообщение)
-                val reply = ByteArray(60) { (it * 11).toByte() }
-                val wire = clientSide.cipher.encryptor.update(Obfs.encodePacket(clientSide.framing, reply))
-                writeFrame(output, 0x82, wire)
-                // держим соединение открытым, пока клиент не закроет
+                // отвечаем на КАЖДЫЙ пакет, как настоящий релей
+                fun echoReply() {
+                    val reply = ByteArray(60) { (it * 11).toByte() }
+                    val wire = clientSide.cipher.encryptor.update(Obfs.encodePacket(clientSide.framing, reply))
+                    writeFrame(output, 0x82, wire)
+                }
+                echoReply()
+                // держим соединение открытым: пакет — отвечаем, тишина — ждём
+                // (именно «релей жив при молчании» проверяет регресс-тест 1.1.3)
                 socket.soTimeout = 500
-                try {
-                    while (true) {
-                        val b = input.read()
-                        if (b < 0) break
+                while (true) {
+                    val frame = try {
+                        readFrame(input)
+                    } catch (_: java.net.SocketTimeoutException) {
+                        continue
+                    } catch (_: Exception) {
+                        break
                     }
-                } catch (_: java.net.SocketTimeoutException) {
-                    // клиент молчит — проверяем, не закрыт ли движком
-                    if (socket.isClosed) return
+                    if (frame == null || frame.isEmpty()) break
+                    val packets = reader.feed(clientSide.cipher.decryptor.update(frame))
+                    for (p in packets) {
+                        synchronized(receivedPackets) { receivedPackets.add(p) }
+                        echoReply()
+                    }
                 }
             } catch (_: Exception) {
             } finally {
@@ -524,6 +570,13 @@ class SessionE2eTest {
             val out = socket.getOutputStream()
             out.write(buf)
             out.write(fwd.update(Obfs.encodePacket(framing, payload)))
+            out.flush()
+        }
+
+        /** Второй и дальнейшие пакеты после init (шифр продолжает счётчик). */
+        fun sendPacket(payload: ByteArray) {
+            val out = socket.getOutputStream()
+            out.write(forward!!.update(Obfs.encodePacket(framing, payload)))
             out.flush()
         }
 

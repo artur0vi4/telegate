@@ -92,9 +92,9 @@ passthrough, полный отказ всех маршрутов).
 
 ## Выпуск
 
-1. `git tag android-v1.1.2 && git push origin android-v1.1.2`
+1. `git tag android-v1.1.3 && git push origin android-v1.1.3`
 2. Actions → Build Android APK → APK появится в Releases как
-   `TelegateA-v1.1.2.apk`.
+   `TelegateA-v1.1.3.apk`.
 
 Ручной запуск: вкладка Actions → Build Android APK → Run workflow.
 
