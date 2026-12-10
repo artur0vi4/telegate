@@ -97,6 +97,15 @@
             android:text="@string/miui_button"
             android:textColor="@color/text_secondary" />
 
+        <Button
+            android:id="@+id/copyReport"
+            style="?attr/materialButtonOutlinedStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/copy_report"
+            android:textColor="@color/text_secondary" />
+
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

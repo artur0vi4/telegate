@@ -21,6 +21,9 @@
     <string name="traffic_fmt">Трафик: ↑ %1$s · ↓ %2$s</string>
     <string name="logs_label">Журнал движка</string>
     <string name="log_empty">Пусто — запустите прокси</string>
+    <string name="copy_report">Собрать отчёт (скопировать логи)</string>
+    <string name="report_copied">Отчёт скопирован — вставьте его в переписку</string>
+    <string name="report_empty">Логи пусты — сбоев не зафиксировано</string>
     <string name="miui_button">Не запускается сам? (MIUI / Huawei)</string>
     <string name="miui_title">Автозапуск на MIUI / Huawei</string>
     <string name="miui_text">Китайские оболочки блокируют автозапуск приложений.

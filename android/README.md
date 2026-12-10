@@ -92,8 +92,15 @@ passthrough, полный отказ всех маршрутов).
 
 ## Выпуск
 
-1. `git tag android-v1.1.0 && git push origin android-v1.1.0`
+1. `git tag android-v1.1.1 && git push origin android-v1.1.1`
 2. Actions → Build Android APK → APK появится в Releases как
-   `TelegateA-1.1.0.apk`.
+   `TelegateA-v1.1.1.apk`.
 
 Ручной запуск: вкладка Actions → Build Android APK → Run workflow.
+
+## Диагностика сбоев
+
+Сбои (активити, сервис, необработанные исключения корутин движка) пишутся в
+`crash.log` внутри приложения, рабочий журнал — в `engine.log`. Оба видны в
+UI под «Журнал движка»; кнопка «Собрать отчёт» копирует в буфер обмена
+версию, модель Android и оба лога — текст вставляется в issue/переписку.

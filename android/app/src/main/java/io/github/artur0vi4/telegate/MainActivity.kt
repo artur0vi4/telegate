@@ -75,10 +75,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         toggle.setOnCheckedChangeListener { _, checked ->
-            if (checked) launchService() else stopEngine()
+            runCatching { if (checked) launchService() else stopEngine() }.onFailure {
+                CrashLog.write(this, "toggle", it)
+                Toast.makeText(this, "Сбой: ${it::class.java.simpleName}: ${it.message}", Toast.LENGTH_LONG).show()
+            }
         }
 
         findViewById<Button>(R.id.applyTelegram).setOnClickListener { applyToTelegram() }
+        findViewById<Button>(R.id.copyReport).setOnClickListener { copyReport() }
         findViewById<Button>(R.id.miuiHint).setOnClickListener { showAutostartHint() }
 
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -108,10 +112,21 @@ class MainActivity : AppCompatActivity() {
         val tx = prefs.getLong("tx_bytes", 0)
         val rx = prefs.getLong("rx_bytes", 0)
         trafficView.text = getString(R.string.traffic_fmt, formatBytes(tx), formatBytes(rx))
-        logView.text = readLogTail()
+        logView.text = listOfNotNull(crashTail(), engineTail().takeIf { it.isNotEmpty() })
+            .joinToString("\n\n")
+            .ifEmpty { getString(R.string.log_empty) }
     }
 
-    private fun readLogTail(): String = try {
+    /** Хвост crash.log — сюда попадают сбои сервиса, движка и необработанные исключения. */
+    private fun crashTail(): String = try {
+        val f = CrashLog.file(this)
+        if (f.exists()) "[СБОЙ]\n" + f.readText().takeLast(2500) else null
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Хвост engine.log — рабочий журнал движка. */
+    private fun engineTail(): String = try {
         val file = java.io.File(filesDir, "engine.log")
         if (file.exists()) {
             val bytes = file.takeIf { it.length() > 32 * 1024 }?.let {
@@ -123,9 +138,40 @@ class MainActivity : AppCompatActivity() {
                 }
             } ?: file.readBytes()
             String(bytes, Charsets.UTF_8).takeLast(8000)
-        } else getString(R.string.log_empty)
+        } else ""
     } catch (_: Exception) {
-        getString(R.string.log_empty)
+        ""
+    }
+
+    /** Отчёт для разбора сбоев: версия, Android, crash.log и журнал движка — в буфер обмена. */
+    private fun copyReport() {
+        val crash = CrashLog.file(this)
+        val engine = java.io.File(filesDir, "engine.log")
+        if (!crash.exists() && !engine.exists()) {
+            Toast.makeText(this, R.string.report_empty, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val version = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+        } catch (_: Exception) {
+            "?"
+        }
+        val text = buildString {
+            append("TelegateA ").append(version)
+            append(" · Android ").append(android.os.Build.VERSION.RELEASE)
+            append(" (SDK ").append(android.os.Build.VERSION.SDK_INT).append(")")
+            if (crash.exists()) {
+                append("\n\n--- crash.log ---\n")
+                append(crash.readText().takeLast(8000))
+            }
+            if (engine.exists()) {
+                append("\n\n--- engine.log ---\n")
+                append(engine.readText().takeLast(8000))
+            }
+        }
+        val cm = getSystemService(android.content.ClipboardManager::class.java)
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("TelegateA report", text))
+        Toast.makeText(this, R.string.report_copied, Toast.LENGTH_SHORT).show()
     }
 
     private fun formatBytes(b: Long): String = when {

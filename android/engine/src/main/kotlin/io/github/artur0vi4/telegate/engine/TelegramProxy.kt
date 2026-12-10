@@ -1,6 +1,7 @@
 package io.github.artur0vi4.telegate.engine
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,7 +30,7 @@ import javax.net.ssl.SSLContext
 class TelegramProxy(
     val config: EngineConfig,
 ) : TelegramSession.Host {
-    /** Конфигурация движка; Android передаёт protector из VpnService. */
+    /** Конфигурация движка; protector защищает сокеты движка при TUN-схеме, без VPN — no-op. */
     class EngineConfig(
         val host: String = "127.0.0.1",
         val port: Int = 1353,
@@ -78,7 +79,15 @@ class TelegramProxy(
 
     override val scope: CoroutineScope get() = engineScope
 
-    private fun newScope(): CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private fun newScope(): CoroutineScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default +
+            // Без обработчика любое необработанное исключение корутины (сеть на
+            // реальном устройстве, TCP-сброс) убивало процесс сразу после запуска
+            // — до первой записи в engine.log. Теперь пишем в журнал и живём.
+            CoroutineExceptionHandler { _, e ->
+                log("Ошибка корутины перехвачена (процесс не падает): ${e::class.java.simpleName}: ${e.message}")
+            }
+    )
 
     val isRunning: Boolean get() = running
 

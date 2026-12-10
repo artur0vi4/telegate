@@ -25,6 +25,11 @@ import java.io.File
  * движок маршрутизирует его через WSS-релеи/фронты Cloudflare/прямой TCP.
  * Схема как в Tunneljet: только трафик Telegram, без TUN-интерфейса,
  * без системного диалога разрешения и без нативного tun2socks.
+ *
+ * Устойчивость к сбоям: любое исключение при старте сервиса/движка
+ * перехватывается, пишется в engine.log и crash.log — процесс не умирает
+ * молча; необработанные исключения корутин движка ловит
+ * CoroutineExceptionHandler внутри TelegramProxy.
  */
 class TelegateA : Service() {
 
@@ -51,26 +56,26 @@ class TelegateA : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_STOP -> {
-                stopEngine()
-                stopSelf()
-                return START_NOT_STICKY
-            }
-            else -> {
-                startForeground(NOTIFICATION_ID, buildNotification())
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        buildNotification(),
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-                    )
+        try {
+            when (intent?.action) {
+                ACTION_STOP -> {
+                    stopEngine()
+                    stopSelf()
+                    return START_NOT_STICKY
                 }
-                if (!isRunning) {
-                    startEngine()
+                else -> {
+                    startForegroundCompat()
+                    if (!isRunning) {
+                        startEngine()
+                    }
+                    return START_STICKY
                 }
-                return START_STICKY
             }
+        } catch (e: Throwable) {
+            logger.write("Сбой сервиса: ${e::class.java.simpleName}: ${e.message}")
+            CrashLog.write(this, "onStartCommand action=${intent?.action}", e)
+            stopSelf()
+            return START_NOT_STICKY
         }
     }
 
@@ -81,51 +86,66 @@ class TelegateA : Service() {
 
     // ---- движок ----
 
+    private fun startForegroundCompat() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
     private fun startEngine(): Boolean {
         if (isRunning) return true
-
-        val config = TelegramProxy.EngineConfig(
-            host = "127.0.0.1",
-            port = ENGINE_PORT,
-            strategy = strategyFromPrefs(),
-            routeHealthPath = File(filesDir, "route_health.txt").absolutePath,
-            logFile = File(filesDir, "engine.log").absolutePath,
-            onLog = { logger.write(it) },
-        )
-        val engine = TelegramProxy(config)
         try {
+            val config = TelegramProxy.EngineConfig(
+                host = "127.0.0.1",
+                port = ENGINE_PORT,
+                strategy = strategyFromPrefs(),
+                routeHealthPath = File(filesDir, "route_health.txt").absolutePath,
+                logFile = File(filesDir, "engine.log").absolutePath,
+                onLog = { logger.write(it) },
+            )
+            // Конструктор и start() под защитой: ошибки здесь раньше
+            // убивали процесс до записи какого-либо лога.
+            val engine = TelegramProxy(config)
             engine.start()
-        } catch (e: Exception) {
-            logger.write("движок не запустился: ${e.message}")
+            proxy = engine
+            updateState(true)
+            logger.write("TELEGATE запущен: локальный SOCKS5 127.0.0.1:$ENGINE_PORT (стратегия ${config.strategy})")
+            // статистика для UI (UI-процесс читает SharedPreferences)
+            statsJob = GlobalScope.launch {
+                while (isRunning) {
+                    delay(3000)
+                    try {
+                        val s = proxy?.stats ?: break
+                        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                            .putLong("tx_bytes", s.bytesSent)
+                            .putLong("rx_bytes", s.bytesReceived)
+                            .apply()
+                    } catch (_: Exception) {
+                        break
+                    }
+                }
+            }
+            return true
+        } catch (e: Throwable) {
+            logger.write("Движок не запустился: ${e::class.java.simpleName}: ${e.message}")
+            CrashLog.write(this, "startEngine", e)
             updateState(false)
             return false
         }
-        proxy = engine
-        updateState(true)
-        logger.write("TELEGATE запущен: локальный SOCKS5 127.0.0.1:$ENGINE_PORT (стратегия ${config.strategy})")
-        // статистика для UI (UI-процесс читает SharedPreferences)
-        statsJob = GlobalScope.launch {
-            while (isRunning) {
-                delay(3000)
-                try {
-                    val s = proxy?.stats ?: break
-                    getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                        .putLong("tx_bytes", s.bytesSent)
-                        .putLong("rx_bytes", s.bytesReceived)
-                        .apply()
-                } catch (_: Exception) {
-                    break
-                }
-            }
-        }
-        return true
     }
 
     private fun stopEngine() {
         if (!isRunning) return
         statsJob?.cancel()
         statsJob = null
-        proxy?.stop()
+        try {
+            proxy?.stop()
+        } catch (e: Throwable) {
+            CrashLog.write(this, "stopEngine", e)
+        }
         proxy = null
         updateState(false)
         logger.write("TELEGATE остановлен")
