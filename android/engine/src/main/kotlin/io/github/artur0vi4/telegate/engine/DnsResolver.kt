@@ -40,7 +40,11 @@ class DnsResolver(
         private val UDP_SERVERS = listOf("8.8.8.8", "4.2.2.4", "1.1.1.1")
         private const val CACHE_TTL_SECONDS = 600.0
         private val IPV4_RE = Pattern.compile("^(\\d{1,3}\\.){3}\\d{1,3}$")
-        private val ANSWER_OBJECT_RE = Pattern.compile("\\{[^{}]*}")
+        // Литеральные скобки — только через классы [{]/[}]: escape-форма
+        // \{...} не компилируется в ICU-regex Android 16+ и падала
+        // PatternSyntaxException при инициализации DnsResolver
+        // (ExceptionInInitializerError при запуске сервиса, crash.log 1.1.1).
+        internal val ANSWER_OBJECT_RE = Pattern.compile("[{][^{}]*[}]")
         private val DATA_RE = Pattern.compile("\"data\"\\s*:\\s*\"((\\d{1,3}\\.){3}\\d{1,3})\"")
         private val TYPE_RE = Pattern.compile("\"type\"\\s*:\\s*1(?![0-9])")
         private val rng = SecureRandom()
