@@ -1,9 +1,14 @@
 # TelegateA
 
 TelegateA — Android-версия TELEGATE, минималистичный клиент-обходчик Telegram: порт движка Windows-версии
-(`tgws` из zapretgui) на Kotlin. Без root: трафик Telegram перехватывается
-`VpnService` (аналог WinDivert на Windows) и уходит в те же маршруты, что и на
-десктопе: **WSS-релеи kwsN → фронты Cloudflare → туннели-воркеры → прямой TCP**.
+(`tgws` из zapretgui) на Kotlin. **Без root и без VPN**: приложение поднимает
+локальный SOCKS5-прокси на телефоне, Telegram подключается к нему сам (через
+кнопку «Применить в Telegram» или вручную в настройках), и трафик идёт в те же
+маршруты, что и на десктопе: **WSS-релеи kwsN → фронты Cloudflare → туннели-воркеры → прямой TCP**.
+
+Схема как в Tunneljet: перехватывается только трафик Telegram, остальные
+приложения не затронуты; нет TUN-интерфейса, системного диалога «Запрос
+подключения VPN» и нативного tun2socks — меньше точек отказа и расход батареи.
 
 MTProxy-режим на Android не переносится (по решению владельца проекта).
 
@@ -11,19 +16,19 @@ MTProxy-режим на Android не переносится (по решению
 
 ```
 Telegram (приложение)
-   │  IP-пакеты в подсети Telegram (официальные CIDR)
+   │  SOCKS5 127.0.0.1:1353 (настройка прокси внутри Telegram)
    ▼
-VpnService  ← только подсети Telegram, остальной трафик идёт напрямую
-   ▼
-tun2socks (hev-socks5-tunnel 2.21.0, ndk-build, JNI встроен в библиотеку)
-   ▼
-Движок Kotlin (:engine, чистый JVM-модуль)
-   ├ SOCKS5 (RFC 1928) ← tun2socks
+Foreground-сервис TelegateA → Движок Kotlin (:engine, чистый JVM-модуль)
+   ├ SOCKS5 (RFC 1928, без пароля) ← Telegram
    ├ obfuscated2-разбор (AES-256-CTR, dc/медиа/фрейминг)
    ├ план маршрутов: релей kwsN → фронты Cloudflare → воркеры → прямой TCP
    ├ health маршрутов (подавления 2→4→…→30 мин), кластеры медиа-ключей (-404)
    └ DoH-резолвер (Cloudflare/Google/Quad9/Яндекс по IP + UDP-фолбэк)
 ```
+
+Кнопка «Применить в Telegram» открывает `tg://socks?server=127.0.0.1&port=1353`
+— Telegram показывает готовую конфигурацию, остаётся нажать «Подключить».
+Вручную: Настройки Telegram → Данные и память → Прокси → SOCKS5 → 127.0.0.1:1353.
 
 Ключевые детали порта сохранены из оригинала:
 - молчаливое переключение маршрутов до первого ответа сервера (Telegram не видит сбоев);
@@ -35,11 +40,13 @@ tun2socks (hev-socks5-tunnel 2.21.0, ndk-build, JNI встроен в библи
 
 ## Ограничения v1
 
-- **Звонки**: UDP в туннель не попадает (tun2socks — TCP). Движок поддерживает
-  SOCKS5 UDP ASSOCIATE и отправляет датаграммы напрямую через `protect()`, поэтому
-  звонки работают там, где UDP к DC не блокируется; при блокировке UDP звонков нет.
+- **Звонки**: звонковый UDP идёт через SOCKS5 UDP ASSOCIATE напрямую (мимо
+  маршрутов), поэтому звонки работают там, где UDP к DC не блокируется;
+  при блокировке UDP звонков нет.
 - **MIUI/Huawei**: автозапуск нужно включать вручную в настройках оболочки
   (кнопка-подсказка в приложении).
+- **Подключение Telegram**: после запуска прокси нужно один раз подтвердить
+  прокси в самом Telegram (кнопка «Применить в Telegram»).
 - В Google Play не публикуем — сборка GitHub Actions по тегу `android-v*`.
 
 ## Структура
@@ -48,27 +55,25 @@ tun2socks (hev-socks5-tunnel 2.21.0, ndk-build, JNI встроен в библи
 android/
   settings.gradle.kts      # :app подключается только при наличии Android SDK
   engine/                  # чистый JVM-модуль: весь движок + JVM-тесты
-  app/                     # сервис TelegateA (системный туннель), UI, BootReceiver, подпись
-    src/main/java/hev/htproxy/TProxyService.kt   # JNI-привязки tun2socks
-  tun2socks/               # git-подмодуль heiher/hev-socks5-tunnel (2.21.0)
+  app/                     # сервис TelegateA (локальный SOCKS5-прокси), UI, BootReceiver, подпись
   keystore/release.jks     # публичный ключ сборки (см. ниже)
 ```
 
 ## Сборка
 
 ```bash
-git clone --recurse-submodules https://github.com/artur0vi4/telegate
+git clone https://github.com/artur0vi4/telegate
 cd telegate/android
 
 # только JVM-тесты движка (без Android SDK)
 ./gradlew :engine:test
 
-# полный APK (нужен Android SDK + NDK; CI имеет их из коробки)
+# полный APK (нужен Android SDK; NDK больше не требуется)
 ./gradlew :app:assembleRelease
 # → app/build/outputs/apk/release/app-release.apk
 ```
 
-Требования: JDK 17, Android SDK 35, NDK (сборка tun2socks через ndk-build).
+Требования: JDK 17, Android SDK 35.
 
 ## Подпись
 
@@ -87,8 +92,8 @@ passthrough, полный отказ всех маршрутов).
 
 ## Выпуск
 
-1. `git tag android-v1.0.0 && git push origin android-v1.0.0`
+1. `git tag android-v1.1.0 && git push origin android-v1.1.0`
 2. Actions → Build Android APK → APK появится в Releases как
-   `TeleGate-android-android-v1.0.0.apk`.
+   `TelegateA-1.1.0.apk`.
 
 Ручной запуск: вкладка Actions → Build Android APK → Run workflow.

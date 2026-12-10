@@ -1,10 +1,10 @@
 package io.github.artur0vi4.telegate
 
 import android.Manifest
-import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.VpnService
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.ArrayAdapter
@@ -16,11 +16,11 @@ import android.widget.ToggleButton
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import hev.htproxy.TProxyService
 
 /**
  * Тёмный минималистичный UI TELEGATE для Android: статус, запуск/остановка,
- * стратегия, автозапуск, счётчики трафика и журнал движка.
+ * «Применить в Telegram» (tg://socks), стратегия, автозапуск, счётчики
+ * трафика и журнал движка.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -75,9 +75,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         toggle.setOnCheckedChangeListener { _, checked ->
-            if (checked) startTunnel() else stopTunnel()
+            if (checked) launchService() else stopEngine()
         }
 
+        findViewById<Button>(R.id.applyTelegram).setOnClickListener { applyToTelegram() }
         findViewById<Button>(R.id.miuiHint).setOnClickListener { showAutostartHint() }
 
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -134,16 +135,6 @@ class MainActivity : AppCompatActivity() {
         else -> "$b Б"
     }
 
-    private fun startTunnel() {
-        val intent = VpnService.prepare(this)
-        if (intent != null) {
-            startActivityForResult(intent, REQUEST_START)
-            toggle.isChecked = false
-            return
-        }
-        launchService()
-    }
-
     private fun launchService() {
         val intent = Intent(this, TelegateA::class.java)
             .setAction(TelegateA.ACTION_START)
@@ -151,21 +142,25 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, R.string.starting, Toast.LENGTH_SHORT).show()
     }
 
-    private fun stopTunnel() {
+    private fun stopEngine() {
         val intent = Intent(this, TelegateA::class.java)
             .setAction(TelegateA.ACTION_STOP)
         startService(intent)
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_START) {
-            if (resultCode == Activity.RESULT_OK) {
-                launchService()
-            } else {
-                toggle.isChecked = false
-                Toast.makeText(this, R.string.permission_denied, Toast.LENGTH_LONG).show()
-            }
+    /** Открыть Telegram с готовой SOCKS5-конфигурацией локального прокси. */
+    private fun applyToTelegram() {
+        val tg = Uri.parse("tg://socks?server=127.0.0.1&port=${TelegateA.ENGINE_PORT}")
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, tg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        } catch (_: ActivityNotFoundException) {
+        }
+        val web = Uri.parse("https://t.me/socks?server=127.0.0.1&port=${TelegateA.ENGINE_PORT}")
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, web))
+        } catch (_: Exception) {
+            Toast.makeText(this, R.string.apply_no_tg, Toast.LENGTH_LONG).show()
         }
     }
 
@@ -175,9 +170,5 @@ class MainActivity : AppCompatActivity() {
             .setMessage(R.string.miui_text)
             .setPositiveButton(android.R.string.ok, null)
             .show()
-    }
-
-    companion object {
-        private const val REQUEST_START = 1001
     }
 }

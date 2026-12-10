@@ -31,7 +31,7 @@ class BootReceiver : BroadcastReceiver() {
                     context.startService(service)
                 }
             } catch (_: Exception) {
-                // системное согласие ещё не выдано — пользователь запустит вручную
+                // сервис мог не успеть запуститься после загрузки — пользователь запустит вручную
             }
         }
     }

@@ -4,41 +4,32 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.net.VpnService
 import android.os.Build
-import android.os.ParcelFileDescriptor
+import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import hev.htproxy.TProxyService
-import kotlinx.coroutines.launch
 import io.github.artur0vi4.telegate.engine.Logger
 import io.github.artur0vi4.telegate.engine.Routes
 import io.github.artur0vi4.telegate.engine.TelegramProxy
-import io.github.artur0vi4.telegate.engine.Ws
 import java.io.File
-import java.net.DatagramSocket
-import java.net.Socket
 
 /**
- * Сервис TelegateA: перехватывает только трафик подсетей Telegram
- * (split-tunneling по официальным CIDR), отправляет его в локальный движок
- * через tun2socks (hev-socks5-tunnel). Аналог WinDivert-перехвата
- * Windows-версии, но средствами VpnService — без root.
- *
- * Важно: собственные соединения движка (к релеям kwsN, фронтам Cloudflare и
- * прямые к DC) попадают в захваченные подсети — каждый его сокет защищается
- * VpnService.protect(), иначе получается петля туннелирования.
+ * Сервис TelegateA: локальный SOCKS5-прокси Telegram (127.0.0.1:1353) —
+ * без VpnService. Telegram сам подключается к прокси через свою настройку
+ * SOCKS5 (кнопка «Применить в Telegram» открывает tg://socks-ссылку),
+ * движок маршрутизирует его через WSS-релеи/фронты Cloudflare/прямой TCP.
+ * Схема как в Tunneljet: только трафик Telegram, без TUN-интерфейса,
+ * без системного диалога разрешения и без нативного tun2socks.
  */
-class TelegateA : VpnService() {
+class TelegateA : Service() {
 
     companion object {
         const val ACTION_START = "io.github.artur0vi4.telegate.START"
         const val ACTION_STOP = "io.github.artur0vi4.telegate.STOP"
         const val CHANNEL_ID = "telegate-a"
         const val NOTIFICATION_ID = 1
-        const val TUN_MTU = 8500
-        const val TUN_ADDRESS = "26.26.26.1"
         const val ENGINE_PORT = 1353
 
         const val PREFS = "telegate"
@@ -50,27 +41,16 @@ class TelegateA : VpnService() {
             private set
     }
 
-    private var tunInterface: ParcelFileDescriptor? = null
     private var proxy: TelegramProxy? = null
     private val logger = Logger()
     private var statsJob: kotlinx.coroutines.Job? = null
 
-    private val protector = Ws.SocketProtector { socket ->
-        try {
-            when (socket) {
-                is Socket -> protect(socket)
-                is DatagramSocket -> protect(socket)
-                else -> false
-            }
-        } catch (_: Exception) {
-            false
-        }
-    }
+    override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopTunnel()
+                stopEngine()
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -84,7 +64,7 @@ class TelegateA : VpnService() {
                     )
                 }
                 if (!isRunning) {
-                    startTunnel()
+                    startEngine()
                 }
                 return START_STICKY
             }
@@ -92,20 +72,18 @@ class TelegateA : VpnService() {
     }
 
     override fun onDestroy() {
-        stopTunnel()
+        stopEngine()
         super.onDestroy()
     }
 
-    // ---- туннель ----
+    // ---- движок ----
 
-    private fun startTunnel(): Boolean {
+    private fun startEngine(): Boolean {
         if (isRunning) return true
 
-        // 1. Движок (SOCKS5-вход для tun2socks, маршруты tgws на выходе).
         val config = TelegramProxy.EngineConfig(
             host = "127.0.0.1",
             port = ENGINE_PORT,
-            protector = protector,
             strategy = strategyFromPrefs(),
             routeHealthPath = File(filesDir, "route_health.txt").absolutePath,
             logFile = File(filesDir, "engine.log").absolutePath,
@@ -116,55 +94,21 @@ class TelegateA : VpnService() {
             engine.start()
         } catch (e: Exception) {
             logger.write("движок не запустился: ${e.message}")
-            updateState(false, null)
+            updateState(false)
             return false
         }
         proxy = engine
-
-        // 2. TUN-интерфейс: маршруты только на официальные подсети Telegram.
-        val builder = Builder()
-            .setSession("TELEGATE")
-            .setMtu(TUN_MTU)
-            .addAddress(TUN_ADDRESS, 32)
-        for (cidr in io.github.artur0vi4.telegate.engine.DcMap.tunnelRouteCidrs()) {
-            runCatching {
-                val (addr, plen) = cidr.split("/")
-                builder.addRoute(addr, plen.toInt())
-            }
-        }
-        val tun = try {
-            builder.establish() ?: run {
-                logger.write("Туннель не запущен: пользователь отозвал согласие")
-                stopTunnel()
-                return false
-            }
-        } catch (e: Exception) {
-            logger.write("Туннель не запущен: ${e.message}")
-            stopTunnel()
-            return false
-        }
-        tunInterface = tun
-
-        // 3. tun2socks: перехваченный трафик → локальный SOCKS5 движка.
-        val configFile = File(filesDir, "tun2socks.yml")
-        configFile.writeText(buildTun2SocksConfig())
-        val ok = TProxyService.TProxyStartService(configFile.absolutePath, tun.fd)
-        if (!ok) {
-            logger.write("tun2socks не запустился")
-            stopTunnel()
-            return false
-        }
-        updateState(true, tun)
-        logger.write("TELEGATE запущен: Telegram-подсети → движок (стратегия ${config.strategy})")
+        updateState(true)
+        logger.write("TELEGATE запущен: локальный SOCKS5 127.0.0.1:$ENGINE_PORT (стратегия ${config.strategy})")
         // статистика для UI (UI-процесс читает SharedPreferences)
         statsJob = kotlinx.coroutines.GlobalScope.launch {
             while (isRunning) {
                 kotlinx.coroutines.delay(3000)
                 try {
-                    val s = TProxyService.TProxyGetStats()
+                    val s = proxy?.stats ?: break
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit()
-                        .putLong("tx_bytes", if (s.size > 1) s[1] else 0)
-                        .putLong("rx_bytes", if (s.size > 3) s[3] else 0)
+                        .putLong("tx_bytes", s.bytesSent)
+                        .putLong("rx_bytes", s.bytesReceived)
                         .apply()
                 } catch (_: Exception) {
                     break
@@ -174,49 +118,26 @@ class TelegateA : VpnService() {
         return true
     }
 
-    private fun stopTunnel() {
+    private fun stopEngine() {
         if (!isRunning) return
         statsJob?.cancel()
         statsJob = null
-        runCatching { TProxyService.TProxyStopService() }
         proxy?.stop()
         proxy = null
-        updateState(false, null)
+        updateState(false)
         logger.write("TELEGATE остановлен")
     }
-
-    private fun buildTun2SocksConfig(): String = """
-        tunnel:
-          name: tun0
-          mtu: $TUN_MTU
-          ipv4: $TUN_ADDRESS
-          icmp: 'off'
-
-        socks5:
-          address: 127.0.0.1
-          port: $ENGINE_PORT
-          udp: 'udp'
-
-        misc:
-          connect-timeout: 10000
-          tcp-read-write-timeout: 300000
-          log-level: warn
-    """.trimIndent()
 
     private fun strategyFromPrefs(): Routes.Strategy {
         val saved = getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_STRATEGY, "AUTO")
         return if (saved == "WSS_ONLY") Routes.Strategy.WSS_ONLY else Routes.Strategy.AUTO
     }
 
-    private fun updateState(running: Boolean, tun: ParcelFileDescriptor?) {
+    private fun updateState(running: Boolean) {
         isRunning = running
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
             .putBoolean("running", running)
             .apply()
-        if (!running) {
-            runCatching { tunInterface?.close() }
-            tunInterface = null
-        }
     }
 
     // ---- уведомление ----

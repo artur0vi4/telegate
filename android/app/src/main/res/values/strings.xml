@@ -3,14 +3,17 @@
     <string name="app_name">TelegateA</string>
     <string name="channel_name">TelegateA</string>
     <string name="notif_title">TelegateA работает</string>
-    <string name="notif_text">Трафик Telegram идёт через защищённые маршруты</string>
+    <string name="notif_text">Локальный прокси Telegram активен (SOCKS5 127.0.0.1:1353)</string>
     <string name="notif_stop">Остановить</string>
     <string name="status_stopped">● Остановлен</string>
-    <string name="status_running">● Работает — только Telegram в туннеле</string>
+    <string name="status_running">● Работает — прокси Telegram активен</string>
     <string name="start">Запустить</string>
     <string name="stop">Остановить</string>
     <string name="starting">Запускаю…</string>
-    <string name="permission_denied">Согласие на подключение не выдано — запуск отменён</string>
+    <string name="apply_button">Применить в Telegram</string>
+    <string name="apply_hint">Кнопка откроет Telegram — подтвердите подключение прокси.
+Вручную: Настройки Telegram → Данные и память → Прокси → SOCKS5, 127.0.0.1:1353.</string>
+    <string name="apply_no_tg">Telegram не открылся — настройте прокси вручную: SOCKS5 127.0.0.1:1353</string>
     <string name="strategy_label">Стратегия</string>
     <string name="strategy_auto">Авто (WSS-релеи, фронты, прямой TCP)</string>
     <string name="strategy_wss_only">Только WSS (без прямого TCP)</string>
