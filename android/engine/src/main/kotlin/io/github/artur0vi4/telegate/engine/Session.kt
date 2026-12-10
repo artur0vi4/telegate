@@ -271,6 +271,11 @@ class TelegramSession(
     private suspend fun waitFirstPacket(): Boolean {
         val deadline = now() + FIRST_PACKET_TIMEOUT
         while (true) {
+            // Wakeup назначается ДО проверки состояния: если addAll+notify из
+            // pumpClient попадут в окно между snapshot() и freshWakeup(),
+            // complete уйдёт в СТАРЫЙ deferred и await нового провиснет до
+            // таймаута (потеря уведомления = +15 с до первого маршрута).
+            val wake = freshWakeup()
             if (packetsSnapshot().isNotEmpty()) return true
             if (clientEof) return false
             val remaining = deadline - now()
@@ -278,7 +283,7 @@ class TelegramSession(
                 host.log("[$label] no MTProto packet from client")
                 return false
             }
-            withTimeoutOrNull((remaining * 1000).toLong()) { freshWakeup().await() }
+            withTimeoutOrNull((remaining * 1000).toLong()) { wake.await() }
         }
     }
 
@@ -835,6 +840,11 @@ class TelegramSession(
         val clientToServer = host.scope.launch(Dispatchers.IO) {
             try {
                 while (true) {
+                    // Wakeup до проверки батча — та же защита от потерянного
+                    // уведомления, что и в waitFirstPacket: иначе пакет,
+                    // добавленный между проверкой и freshWakeup, не будил
+                    // насос до конца slice-таймаута (до 1 с задержки).
+                    val wake = freshWakeup()
                     val batch = packetsMutex.withLock {
                         if (packets.isEmpty()) null else {
                             val list = packets.toList()
@@ -851,7 +861,7 @@ class TelegramSession(
                         continue
                     }
                     if (clientEof) return@launch
-                    withTimeoutOrNull(RECV_SLICE_MS * 5L) { freshWakeup().await() }
+                    withTimeoutOrNull(RECV_SLICE_MS * 5L) { wake.await() }
                 }
             } catch (_: Exception) {
             } finally {
