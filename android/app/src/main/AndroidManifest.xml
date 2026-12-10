@@ -24,7 +24,7 @@
         </activity>
 
         <service
-            android:name=".TelegateVpnService"
+            android:name=".TelegateA"
             android:exported="false"
             android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE">
@@ -33,7 +33,7 @@
             </intent-filter>
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="vpn-tunnel" />
+                android:value="telegram-tunnel" />
         </service>
 
         <receiver

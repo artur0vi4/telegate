@@ -211,8 +211,8 @@ object DcMap {
     }
 
     /**
-     * Широковещательные диапазоны VPN (для split-tunneling VpnService):
+     * Диапазоны туннеля (split-tunneling системного VpnService):
      * официальные IPv4 + IPv6 Telegram. Строки вида "a.b.c.d/plen".
      */
-    fun vpnRouteCidrs(): List<String> = TELEGRAM_V4_CIDRS + TELEGRAM_V6_CIDRS
+    fun tunnelRouteCidrs(): List<String> = TELEGRAM_V4_CIDRS + TELEGRAM_V6_CIDRS
 }

@@ -46,8 +46,8 @@ class DcMapTest {
     }
 
     @Test
-    fun vpnRoutesAreOfficialCidrs() {
-        val routes = DcMap.vpnRouteCidrs()
+    fun tunnelRoutesAreOfficialCidrs() {
+        val routes = DcMap.tunnelRouteCidrs()
         assertEquals(9 + 5, routes.size)
         assertTrue("149.154.160.0/20" in routes)
         assertTrue("2a0a:f280::/32" in routes)

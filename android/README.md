@@ -1,6 +1,6 @@
-# TELEGATE для Android
+# TelegateA
 
-Минималистичный клиент-обходчик Telegram для Android — порт движка Windows-версии
+TelegateA — Android-версия TELEGATE, минималистичный клиент-обходчик Telegram: порт движка Windows-версии
 (`tgws` из zapretgui) на Kotlin. Без root: трафик Telegram перехватывается
 `VpnService` (аналог WinDivert на Windows) и уходит в те же маршруты, что и на
 десктопе: **WSS-релеи kwsN → фронты Cloudflare → туннели-воркеры → прямой TCP**.
@@ -48,7 +48,7 @@ tun2socks (hev-socks5-tunnel 2.21.0, ndk-build, JNI встроен в библи
 android/
   settings.gradle.kts      # :app подключается только при наличии Android SDK
   engine/                  # чистый JVM-модуль: весь движок + JVM-тесты
-  app/                     # VpnService, UI, BootReceiver, подпись
+  app/                     # сервис TelegateA (системный туннель), UI, BootReceiver, подпись
     src/main/java/hev/htproxy/TProxyService.kt   # JNI-привязки tun2socks
   tun2socks/               # git-подмодуль heiher/hev-socks5-tunnel (2.21.0)
   keystore/release.jks     # публичный ключ сборки (см. ниже)

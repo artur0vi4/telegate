@@ -359,7 +359,7 @@ class TelegramProxy(
         }
     }
 
-    // ---- UDP ASSOCIATE: звонки Telegram (датаграммы напрямую, мимо VPN) ----
+    // ---- UDP ASSOCIATE: звонки Telegram (датаграммы напрямую, мимо туннеля) ----
 
     private suspend fun handleUdpAssociate(conn: Socks5Server.ClientConnection, label: String) {
         if (!config.udpRelayEnabled) {

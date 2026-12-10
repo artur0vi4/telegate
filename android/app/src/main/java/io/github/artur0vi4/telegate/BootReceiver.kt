@@ -19,11 +19,11 @@ class BootReceiver : BroadcastReceiver() {
             action != Intent.ACTION_MY_PACKAGE_REPLACED &&
             action != "android.intent.action.QUICKBOOT_POWERON"
         ) return
-        val prefs = context.getSharedPreferences(TelegateVpnService.PREFS, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean(TelegateVpnService.PREF_AUTOSTART, true)) return
+        val prefs = context.getSharedPreferences(TelegateA.PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(TelegateA.PREF_AUTOSTART, true)) return
         if (prefs.getBoolean("running", false) || prefs.getBoolean("start_on_boot", true)) {
-            val service = Intent(context, TelegateVpnService::class.java)
-                .setAction(TelegateVpnService.ACTION_START)
+            val service = Intent(context, TelegateA::class.java)
+                .setAction(TelegateA.ACTION_START)
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(service)
@@ -31,7 +31,7 @@ class BootReceiver : BroadcastReceiver() {
                     context.startService(service)
                 }
             } catch (_: Exception) {
-                // согласие на VPN ещё не выдано — пользователь запустит вручную
+                // системное согласие ещё не выдано — пользователь запустит вручную
             }
         }
     }

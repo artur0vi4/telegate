@@ -21,7 +21,7 @@ import java.net.DatagramSocket
 import java.net.Socket
 
 /**
- * VPN-сервис TELEGATE: перехватывает только трафик подсетей Telegram
+ * Сервис TelegateA: перехватывает только трафик подсетей Telegram
  * (split-tunneling по официальным CIDR), отправляет его в локальный движок
  * через tun2socks (hev-socks5-tunnel). Аналог WinDivert-перехвата
  * Windows-версии, но средствами VpnService — без root.
@@ -30,12 +30,12 @@ import java.net.Socket
  * прямые к DC) попадают в захваченные подсети — каждый его сокет защищается
  * VpnService.protect(), иначе получается петля туннелирования.
  */
-class TelegateVpnService : VpnService() {
+class TelegateA : VpnService() {
 
     companion object {
         const val ACTION_START = "io.github.artur0vi4.telegate.START"
         const val ACTION_STOP = "io.github.artur0vi4.telegate.STOP"
-        const val CHANNEL_ID = "telegate-vpn"
+        const val CHANNEL_ID = "telegate-a"
         const val NOTIFICATION_ID = 1
         const val TUN_MTU = 8500
         const val TUN_ADDRESS = "26.26.26.1"
@@ -50,7 +50,7 @@ class TelegateVpnService : VpnService() {
             private set
     }
 
-    private var vpnInterface: ParcelFileDescriptor? = null
+    private var tunInterface: ParcelFileDescriptor? = null
     private var proxy: TelegramProxy? = null
     private val logger = Logger()
     private var statsJob: kotlinx.coroutines.Job? = null
@@ -121,12 +121,12 @@ class TelegateVpnService : VpnService() {
         }
         proxy = engine
 
-        // 2. VPN-интерфейс: маршруты только на официальные подсети Telegram.
+        // 2. TUN-интерфейс: маршруты только на официальные подсети Telegram.
         val builder = Builder()
             .setSession("TELEGATE")
             .setMtu(TUN_MTU)
             .addAddress(TUN_ADDRESS, 32)
-        for (cidr in io.github.artur0vi4.telegate.engine.DcMap.vpnRouteCidrs()) {
+        for (cidr in io.github.artur0vi4.telegate.engine.DcMap.tunnelRouteCidrs()) {
             runCatching {
                 val (addr, plen) = cidr.split("/")
                 builder.addRoute(addr, plen.toInt())
@@ -134,16 +134,16 @@ class TelegateVpnService : VpnService() {
         }
         val tun = try {
             builder.establish() ?: run {
-                logger.write("VPN не установлен: пользователь отозвал согласие")
+                logger.write("Туннель не запущен: пользователь отозвал согласие")
                 stopTunnel()
                 return false
             }
         } catch (e: Exception) {
-            logger.write("VPN не установлен: ${e.message}")
+            logger.write("Туннель не запущен: ${e.message}")
             stopTunnel()
             return false
         }
-        vpnInterface = tun
+        tunInterface = tun
 
         // 3. tun2socks: перехваченный трафик → локальный SOCKS5 движка.
         val configFile = File(filesDir, "tun2socks.yml")
@@ -214,8 +214,8 @@ class TelegateVpnService : VpnService() {
             .putBoolean("running", running)
             .apply()
         if (!running) {
-            runCatching { vpnInterface?.close() }
-            vpnInterface = null
+            runCatching { tunInterface?.close() }
+            tunInterface = null
         }
     }
 
@@ -239,7 +239,7 @@ class TelegateVpnService : VpnService() {
         )
         val stopIntent = PendingIntent.getService(
             this, 1,
-            Intent(this, TelegateVpnService::class.java).setAction(ACTION_STOP),
+            Intent(this, TelegateA::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)

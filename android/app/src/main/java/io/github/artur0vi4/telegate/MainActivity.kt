@@ -57,25 +57,25 @@ class MainActivity : AppCompatActivity() {
                 getString(R.string.strategy_wss_only),
             ),
         )
-        val prefs = getSharedPreferences(TelegateVpnService.PREFS, MODE_PRIVATE)
-        strategy.setSelection(if (prefs.getString(TelegateVpnService.PREF_STRATEGY, "AUTO") == "WSS_ONLY") 1 else 0)
+        val prefs = getSharedPreferences(TelegateA.PREFS, MODE_PRIVATE)
+        strategy.setSelection(if (prefs.getString(TelegateA.PREF_STRATEGY, "AUTO") == "WSS_ONLY") 1 else 0)
         strategy.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
                 val value = if (position == 1) "WSS_ONLY" else "AUTO"
-                prefs.edit().putString(TelegateVpnService.PREF_STRATEGY, value).apply()
+                prefs.edit().putString(TelegateA.PREF_STRATEGY, value).apply()
             }
 
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
 
-        autostart.isChecked = prefs.getBoolean(TelegateVpnService.PREF_AUTOSTART, true)
+        autostart.isChecked = prefs.getBoolean(TelegateA.PREF_AUTOSTART, true)
         autostart.setOnCheckedChangeListener { _, checked ->
-            prefs.edit().putBoolean(TelegateVpnService.PREF_AUTOSTART, checked).apply()
+            prefs.edit().putBoolean(TelegateA.PREF_AUTOSTART, checked).apply()
             BootReceiver.setEnabled(this, checked)
         }
 
         toggle.setOnCheckedChangeListener { _, checked ->
-            if (checked) startVpn() else stopVpn()
+            if (checked) startTunnel() else stopTunnel()
         }
 
         findViewById<Button>(R.id.miuiHint).setOnClickListener { showAutostartHint() }
@@ -99,11 +99,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refresh() {
-        val running = getSharedPreferences(TelegateVpnService.PREFS, MODE_PRIVATE)
+        val running = getSharedPreferences(TelegateA.PREFS, MODE_PRIVATE)
             .getBoolean("running", false)
         statusView.setText(if (running) R.string.status_running else R.string.status_stopped)
         toggle.isChecked = running
-        val prefs = getSharedPreferences(TelegateVpnService.PREFS, MODE_PRIVATE)
+        val prefs = getSharedPreferences(TelegateA.PREFS, MODE_PRIVATE)
         val tx = prefs.getLong("tx_bytes", 0)
         val rx = prefs.getLong("rx_bytes", 0)
         trafficView.text = getString(R.string.traffic_fmt, formatBytes(tx), formatBytes(rx))
@@ -134,10 +134,10 @@ class MainActivity : AppCompatActivity() {
         else -> "$b Б"
     }
 
-    private fun startVpn() {
+    private fun startTunnel() {
         val intent = VpnService.prepare(this)
         if (intent != null) {
-            startActivityForResult(intent, REQUEST_VPN)
+            startActivityForResult(intent, REQUEST_START)
             toggle.isChecked = false
             return
         }
@@ -145,26 +145,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchService() {
-        val intent = Intent(this, TelegateVpnService::class.java)
-            .setAction(TelegateVpnService.ACTION_START)
+        val intent = Intent(this, TelegateA::class.java)
+            .setAction(TelegateA.ACTION_START)
         ContextCompat.startForegroundService(this, intent)
         Toast.makeText(this, R.string.starting, Toast.LENGTH_SHORT).show()
     }
 
-    private fun stopVpn() {
-        val intent = Intent(this, TelegateVpnService::class.java)
-            .setAction(TelegateVpnService.ACTION_STOP)
+    private fun stopTunnel() {
+        val intent = Intent(this, TelegateA::class.java)
+            .setAction(TelegateA.ACTION_STOP)
         startService(intent)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQUEST_VPN) {
+        if (requestCode == REQUEST_START) {
             if (resultCode == Activity.RESULT_OK) {
                 launchService()
             } else {
                 toggle.isChecked = false
-                Toast.makeText(this, R.string.vpn_denied, Toast.LENGTH_LONG).show()
+                Toast.makeText(this, R.string.permission_denied, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -178,6 +178,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val REQUEST_VPN = 1001
+        private const val REQUEST_START = 1001
     }
 }

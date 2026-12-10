@@ -34,16 +34,16 @@ jobs:
       - name: Переименовать APK
         run: |
           cp android/app/build/outputs/apk/release/app-release.apk \
-             TeleGate-android-${GITHUB_REF_NAME}.apk
+             TelegateA-${GITHUB_REF_NAME#android-}.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TeleGate-android
-          path: TeleGate-android-*.apk
+          name: TelegateA
+          path: TelegateA-*.apk
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: TeleGate-android-*.apk
+          files: TelegateA-*.apk

@@ -68,10 +68,10 @@ object Ws {
 
     class WsProtocolError(message: String) : Exception(message)
 
-    /** Защита сокета от собственного VPN (Android: VpnService.protect).
+    /** Защита сокета от собственного туннеля (Android: VpnService.protect).
      *  Аргумент — java.net.Socket или java.net.DatagramSocket. */
     fun interface SocketProtector {
-        /** @return true, если сокет защищён (вне VPN); false — попытка не удалась. */
+        /** @return true, если сокет защищён (вне туннеля); false — попытка не удалась. */
         fun protect(socket: Any): Boolean
     }
 
@@ -216,7 +216,7 @@ object Ws {
         try {
             socket = Socket().also { s ->
                 s.tcpNoDelay = true
-                // защита от собственного VPN — строго ДО подключения
+                // защита от собственного туннеля — строго ДО подключения
                 if (!protector.protect(s) && target.connectHost.let { DcMap.isTelegramIp(it) }) {
                     throw java.io.IOException("не удалось защитить сокет")
                 }
