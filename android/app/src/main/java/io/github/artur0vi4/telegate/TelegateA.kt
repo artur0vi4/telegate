@@ -10,6 +10,9 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import io.github.artur0vi4.telegate.engine.Logger
 import io.github.artur0vi4.telegate.engine.Routes
 import io.github.artur0vi4.telegate.engine.TelegramProxy
@@ -101,9 +104,9 @@ class TelegateA : Service() {
         updateState(true)
         logger.write("TELEGATE запущен: локальный SOCKS5 127.0.0.1:$ENGINE_PORT (стратегия ${config.strategy})")
         // статистика для UI (UI-процесс читает SharedPreferences)
-        statsJob = kotlinx.coroutines.GlobalScope.launch {
+        statsJob = GlobalScope.launch {
             while (isRunning) {
-                kotlinx.coroutines.delay(3000)
+                delay(3000)
                 try {
                     val s = proxy?.stats ?: break
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit()
