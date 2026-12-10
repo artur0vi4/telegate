@@ -118,7 +118,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Хвост crash.log — сюда попадают сбои сервиса, движка и необработанные исключения. */
-    private fun crashTail(): String = try {
+    private fun crashTail(): String? = try {
         val f = CrashLog.file(this)
         if (f.exists()) "[СБОЙ]\n" + f.readText().takeLast(2500) else null
     } catch (_: Exception) {
