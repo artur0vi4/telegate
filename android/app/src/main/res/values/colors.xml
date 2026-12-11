@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="background">#0F1417</color>
-    <color name="surface">#161C21</color>
-    <color name="surface_pressed">#1E262C</color>
-    <color name="text_primary">#E8EDF0</color>
-    <color name="text_secondary">#9AA7AE</color>
-    <color name="accent">#4FB6C6</color>
-    <color name="stopped">#C0564F</color>
-    <color name="ic_launcher_background">#0F1417</color>
+    <color name="background">#060906</color>
+    <color name="surface">#0B120C</color>
+    <color name="surface_pressed">#102014</color>
+    <color name="terminal_bg">#050805</color>
+    <color name="text_primary">#D2F5D8</color>
+    <color name="text_secondary">#7FA98B</color>
+    <color name="accent">#3FDB6C</color>
+    <color name="accent_dim">#1E5A30</color>
+    <color name="stopped">#E5484D</color>
+    <color name="ic_launcher_background">#060906</color>
 </resources>

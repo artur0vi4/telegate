@@ -18,9 +18,10 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 
 /**
- * Тёмный минималистичный UI TELEGATE для Android: статус, запуск/остановка,
- * «Применить в Telegram» (tg://socks), стратегия, автозапуск, счётчики
- * трафика и журнал движка.
+ * Терминальный UI TELEGATE для Android (фосфор на чёрном): статус с мигающим
+ * курсором, крупный пуск/остановка, «Применить в Telegram» (tg://socks),
+ * стратегия, автозапуск, счётчики трафика и компактное терминальное окошко
+ * журнала движка (хвост лога, полный лог — через «Собрать отчёт»).
  */
 class MainActivity : AppCompatActivity() {
 
@@ -30,6 +31,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var autostart: androidx.appcompat.widget.SwitchCompat
     private lateinit var trafficView: TextView
     private lateinit var logView: TextView
+    private lateinit var logScroll: android.widget.ScrollView
+    private var blinkOn = true
 
     private val uiTick = object : Runnable {
         override fun run() {
@@ -48,6 +51,7 @@ class MainActivity : AppCompatActivity() {
         autostart = findViewById(R.id.autostart)
         trafficView = findViewById(R.id.traffic)
         logView = findViewById(R.id.log)
+        logScroll = findViewById(R.id.logScroll)
 
         strategy.adapter = ArrayAdapter(
             this,
@@ -107,6 +111,12 @@ class MainActivity : AppCompatActivity() {
         val running = getSharedPreferences(TelegateA.PREFS, MODE_PRIVATE)
             .getBoolean("running", false)
         statusView.setText(if (running) R.string.status_running else R.string.status_stopped)
+        // Цвет статуса и мигающий курсор терминала: раз в секунду тикаем.
+        statusView.setTextColor(
+            ContextCompat.getColor(this, if (running) R.color.accent else R.color.stopped)
+        )
+        blinkOn = !blinkOn
+        statusView.text = "${statusView.text} ${if (blinkOn) "█" else " "}"
         toggle.isChecked = running
         val prefs = getSharedPreferences(TelegateA.PREFS, MODE_PRIVATE)
         val tx = prefs.getLong("tx_bytes", 0)
@@ -115,12 +125,14 @@ class MainActivity : AppCompatActivity() {
         logView.text = listOfNotNull(crashTail(), engineTail().takeIf { it.isNotEmpty() })
             .joinToString("\n\n")
             .ifEmpty { getString(R.string.log_empty) }
+        // Хвост журнала всегда «прибит» к низу окошка, как в терминале.
+        logScroll.post { logScroll.fullScroll(android.view.View.FOCUS_DOWN) }
     }
 
     /** Хвост crash.log — сюда попадают сбои сервиса, движка и необработанные исключения. */
     private fun crashTail(): String? = try {
         val f = CrashLog.file(this)
-        if (f.exists()) "[СБОЙ]\n" + f.readText().takeLast(2500) else null
+        if (f.exists()) "[СБОЙ]\n" + f.readText().takeLast(1200) else null
     } catch (_: Exception) {
         null
     }
@@ -137,7 +149,7 @@ class MainActivity : AppCompatActivity() {
                     buf
                 }
             } ?: file.readBytes()
-            String(bytes, Charsets.UTF_8).takeLast(8000)
+            String(bytes, Charsets.UTF_8).takeLast(3000)
         } else ""
     } catch (_: Exception) {
         ""

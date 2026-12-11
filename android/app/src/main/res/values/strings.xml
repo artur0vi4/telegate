@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">TelegateA</string>
+    <string name="terminal_prompt">root@localhost:~# ./telegate --socks5</string>
+    <string name="journal_title">/var/log/telegate.log — журнал движка</string>
     <string name="channel_name">TelegateA</string>
     <string name="notif_title">TelegateA работает</string>
     <string name="notif_text">Локальный прокси Telegram активен (SOCKS5 127.0.0.1:1353)</string>
     <string name="notif_stop">Остановить</string>
-    <string name="status_stopped">● Остановлен</string>
-    <string name="status_running">● Работает — прокси Telegram активен</string>
+    <string name="status_stopped">[ ОСТАНОВЛЕН ]</string>
+    <string name="status_running">[ В ЭФИРЕ ] прокси Telegram активен</string>
     <string name="start">Запустить</string>
     <string name="stop">Остановить</string>
     <string name="starting">Запускаю…</string>

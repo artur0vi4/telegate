@@ -49,6 +49,10 @@ class KeyClusters(
 
         fun clusterTitle(cluster: String): String =
             if (cluster == CLUSTER_MEDIA) "медиа-кластер" else "обычный кластер"
+
+        /** Второй кластер того же DC: обычный ↔ медиа. */
+        fun oppositeOf(cluster: String): String =
+            if (cluster == CLUSTER_MEDIA) CLUSTER_REGULAR else CLUSTER_MEDIA
     }
 
     private class Home(val cluster: String, var okAt: Double, var quietAt: Double = -1e9)

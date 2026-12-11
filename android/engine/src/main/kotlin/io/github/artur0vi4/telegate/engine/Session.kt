@@ -293,12 +293,13 @@ class TelegramSession(
         val pump = host.scope.launch(Dispatchers.IO) { pumpClient() }
         try {
             if (!waitFirstPacket()) return
-            if (isMedia) {
-                val first = packetsSnapshot().firstOrNull()
-                if (first != null) {
-                    keyId = KeyClusters.keyIdOf(first)
-                    keyHome = host.keyClusters.home(keyId)
-                }
+            // Временный ключ PFS есть у любого соединения, не только у медиа:
+            // обычный трафик тоже получает -404, если ключ биндился на другом
+            // кластере. Читаем ключ и его дом для всех сессий.
+            val first = packetsSnapshot().firstOrNull()
+            if (first != null) {
+                keyId = KeyClusters.keyIdOf(first)
+                keyHome = host.keyClusters.home(keyId)
             }
             val plan = Routes.buildPlan(
                 Routes.PlanInput(
@@ -315,9 +316,48 @@ class TelegramSession(
             )
             var index = 0
             var lastMiss: Routes.Route? = null
-            while (index < plan.size) {
+            // Свежий temp-ключ, отвергнутый обоими релеями, может быть ещё
+            // НЕ доехавшим до них, а не несуществующим: регистрация DH-ключа
+            // видна входам с задержкой. Немедленный -404 заставляет клиента
+            // уничтожить ключ и создать новый — так рождается вечный цикл
+            // ре-авторизации (новый ключ каждые ~4с в логах 1.1.8/1.1.9).
+            // Официальная семантика -404 — «ключ не найден» или кривой пакет;
+            // флуд это -429, так что короткая пауза безопасна: выдерживаем
+            // её и проходим план ещё раз, прежде чем отдать -404 клиенту.
+            var holdPass = 0
+            val maxHolds = if (keyHome.isEmpty()) 1 else 2
+            walk@ while (index < plan.size || lastMiss != null) {
+                if (index >= plan.size && lastMiss != null) {
+                    // План исчерпан: решить судьбу сессии по последнему -404.
+                    val action = endAfterMisses(lastMiss)
+                    if (action == DELIVER && keyId.isNotEmpty() && holdPass < maxHolds) {
+                        holdPass++
+                        host.log(
+                            "[$label] DC$dc key=${keyHex()}: -404 на обоих релеях; удерживаю сессию и пробую снова " +
+                                "(регистрация ключа могла не доехать до входов), попытка $holdPass/$maxHolds"
+                        )
+                        kotlinx.coroutines.delay(3000)
+                        index = 0
+                        rejectedClusters.clear()
+                        lastMiss = null
+                        continue@walk
+                    }
+                    finishKeyMiss(lastMiss, action, "no route of the other cluster answered")
+                    return
+                }
                 val route = plan[index]
-                if (route.cluster in rejectedClusters) {
+                // Релеи отвергнутого (-404) кластера больше не пробуем. Фронты
+                // того же кластера остаются в игре, если ключ РАНЬШЕ работал
+                // (дом известен до сессии), — или если оба релея уже отказали
+                // и ключ ещё без дома: у свежего ключа дом не накоплен, и
+                // фронты — последний шанс, что привязка попала на другой вход.
+                // Для медиа не применяется: медиа-ключ на фронтах (обычный
+                // вход) не живёт.
+                val nonRelayOk = !isMedia &&
+                    (keyHome.isNotEmpty() || (rejectedClusters.size >= 2 && route.kind == Routes.KIND_FRONT))
+                if (route.cluster in rejectedClusters &&
+                    (route.kind == Routes.KIND_RELAY || !nonRelayOk)
+                ) {
                     index++
                     continue
                 }
@@ -336,13 +376,32 @@ class TelegramSession(
                         index++
                     }
                 } catch (_: ClientGone) {
+                    // Раньше это было молча: непонятно, почему медиа-коннект
+                    // «исчез» после -404. Теперь видно, на каком маршруте
+                    // клиент не дождался ответа.
+                    host.log("[$label] DC$dc$mediaTag: клиент ушёл до ответа; маршрут ${route.describe()}")
                     return
                 }
                 if (committedResult != null && committedResult.keyUnknown) {
+                    // Сокет, ответивший -404, больше ни на что не годится: не
+                    // закрыть его — утечка на каждый танец ключа (фонит FD и
+                    // память, при скролле медиа приводит к зависанию и вылету).
+                    committedResult.conn.close()
                     misses.add(committedResult)
                     committedResult = null
                 }
                 if (committedResult != null) {
+                    if (keyId.isEmpty()) {
+                        // Диагностика привязок: поток авторизации (открытые
+                        // пакеты, req_pq → bindTempAuthKey) не оставляет
+                        // следов в логе. Для цикла ре-авторизации важно знать,
+                        // на каком входе клиент регистрирует свежие temp-ключи:
+                        // последующий -404 на релеях означает, что вход не тот.
+                        host.log(
+                            "[$label] DC$dc$mediaTag: auth-flow (plain) via " +
+                                "${committedResult.route.label} (${committedResult.route.describe()})"
+                        )
+                    }
                     for (miss in misses) {
                         rejectedClusters.add(miss.route.cluster)
                         logKeySwitch(miss.route, "answered by ${committedResult.route.label}")
@@ -360,11 +419,6 @@ class TelegramSession(
                     }
                 }
             }
-            if (lastMiss != null) {
-                val action = endAfterMisses(lastMiss)
-                finishKeyMiss(lastMiss, action, "no route of the other cluster answered")
-                return
-            }
             host.stats.failedConnections++
             host.log("[$label] DC$dc$mediaTag: all routes failed")
         } finally {
@@ -373,7 +427,9 @@ class TelegramSession(
     }
 
     private fun rememberKeyHome(committedResult: Committed) {
-        if (isMedia && keyId.isNotEmpty()) {
+        // Дом записываем для любого ключа, не только медиа: обычный трафик
+        // с ключом с чужого кластера страдает тем же -404.
+        if (keyId.isNotEmpty()) {
             val first = committedResult.packets.firstOrNull()
             if (first != null && first.size > 4) {
                 host.keyClusters.noteOk(keyId, committedResult.route.cluster)
@@ -381,10 +437,13 @@ class TelegramSession(
         }
     }
 
+    private fun keyHex(): String =
+        keyId.take(4).joinToString("") { "%02x".format(it) }
+
     private fun logKeySwitch(route: Routes.Route, outcome: String) {
         host.stats.keyClusterSwitches++
         host.log(
-            "[$label] DC$dc media key=${keyId.take(4).joinToString("") { "%02x".format(it) }}: " +
+            "[$label] DC$dc key=${keyHex()}: " +
                 "not found on ${KeyClusters.clusterTitle(route.cluster)} via ${route.label} " +
                 "(${route.describe()}); -404 hidden, $outcome"
         )
@@ -392,10 +451,26 @@ class TelegramSession(
 
     private fun keyMissAction(route: Routes.Route, remaining: List<Routes.Route>): String {
         rejectedClusters.add(route.cluster)
-        val others = remaining.filter { it.cluster !in rejectedClusters }
+        // Спасательный обход (см. правило пропуска в run()): при известном
+        // доме ключа фронты и direct отвергнутого кластера остаются
+        // кандидатами; для ключа без дома — только фронты и только после
+        // отказа обоих релеев. Иначе «другие» пусты и -404 уходит клиенту.
+        val others = remaining.filter {
+            it.cluster !in rejectedClusters ||
+                (!isMedia && it.kind != Routes.KIND_RELAY &&
+                    (keyHome.isNotEmpty() || (rejectedClusters.size >= 2 && it.kind == Routes.KIND_FRONT)))
+        }
         if (others.isEmpty()) return END
         if (route.isPrimary && !others[0].isPrimary) {
             return DELIVER
+        }
+        if (keyId.isNotEmpty()) {
+            // -404 с кластера означает, что ключ живёт на другом. Запоминаем
+            // это сразу, а не после успешного ответа: клиент Android не ждёт
+            // так долго, как Desktop, и соединение может не дожить до commit —
+            // тогда память о кластере не наполняется и каждый коннект заново
+            // танцует -404, а с ним и потерянные загрузки.
+            host.keyClusters.noteOk(keyId, KeyClusters.oppositeOf(route.cluster))
         }
         logKeySwitch(route, "trying ${KeyClusters.clusterTitle(others[0].cluster)}")
         return SWITCH
@@ -412,14 +487,14 @@ class TelegramSession(
         if (action == QUIET) {
             host.stats.keyQuietCloses++
             host.log(
-                "[$label] DC$dc media key: not found on ${KeyClusters.clusterTitle(route.cluster)} " +
+                "[$label] DC$dc key=${keyHex()}: not found on ${KeyClusters.clusterTitle(route.cluster)} " +
                     "via ${route.label}; дом ключа недоступен — закрыто без -404"
             )
             return
         }
         host.stats.keyNotFoundPassed++
         val reason = if (rejectedClusters.size >= 2) "unknown on both clusters" else why
-        host.log("[$label] DC$dc media key: -404 passed to Telegram ($reason); будет создан новый ключ")
+        host.log("[$label] DC$dc key=${keyHex()}: -404 passed to Telegram ($reason); будет создан новый ключ")
         host.keyClusters.forget(keyId)
         try {
             val out = Obfs.encodePacket(client.framing, KeyClusters.buildKeyNotFoundPacket())

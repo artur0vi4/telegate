@@ -9,126 +9,204 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="20dp">
+        android:padding="18dp">
+
+        <!-- шапка терминала -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:letterSpacing="0.18"
+            android:text="@string/app_name"
+            android:textColor="@color/accent"
+            android:textSize="26sp"
+            android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="@string/app_name"
-            android:textColor="@color/text_primary"
-            android:textSize="28sp"
-            android:textStyle="bold" />
+            android:layout_marginTop="4dp"
+            android:fontFamily="monospace"
+            android:text="@string/terminal_prompt"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
 
+        <!-- статус: строка терминала, курсор мигает из кода -->
         <TextView
             android:id="@+id/status"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="20dp"
+            android:fontFamily="monospace"
             android:text="@string/status_stopped"
             android:textColor="@color/text_secondary"
-            android:textSize="18sp" />
+            android:textSize="14sp" />
 
+        <!-- главная кнопка: пуск/стоп -->
         <ToggleButton
             android:id="@+id/toggle"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_height="58dp"
+            android:layout_marginTop="10dp"
             android:background="@drawable/toggle_bg"
-            android:textColor="@color/text_primary"
+            android:fontFamily="monospace"
+            android:textColor="@color/toggle_text"
             android:textOff="@string/start"
-            android:textOn="@string/stop" />
+            android:textOn="@string/stop"
+            android:textSize="16sp"
+            android:textStyle="bold" />
 
-        <Button
+        <!-- применить конфиг в Telegram -->
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/applyTelegram"
-            style="?attr/materialButtonOutlinedStyle"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="52dp"
             android:layout_marginTop="8dp"
+            android:background="@drawable/button_outline_bg"
+            android:drawableStart="@drawable/ic_send"
+            android:drawablePadding="10dp"
+            android:drawableTint="@color/accent"
+            android:fontFamily="monospace"
+            android:paddingHorizontal="18dp"
             android:text="@string/apply_button"
-            android:textColor="@color/text_primary" />
+            android:textAllCaps="false"
+            android:textColor="@color/text_primary"
+            android:textSize="15sp" />
 
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
+            android:lineSpacingExtra="2dp"
             android:text="@string/apply_hint"
             android:textColor="@color/text_secondary"
-            android:textSize="13sp" />
+            android:textSize="12sp" />
 
+        <!-- настройки -->
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_marginTop="20dp"
+            android:fontFamily="monospace"
             android:text="@string/strategy_label"
             android:textColor="@color/text_secondary"
-            android:textSize="14sp" />
+            android:textSize="13sp" />
 
         <Spinner
             android:id="@+id/strategy"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="6dp"
             android:background="@drawable/spinner_bg"
+            android:fontFamily="monospace"
             android:padding="12dp" />
 
         <androidx.appcompat.widget.SwitchCompat
             android:id="@+id/autostart"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="14dp"
+            android:fontFamily="monospace"
             android:text="@string/autostart"
-            android:textColor="@color/text_primary" />
+            android:textColor="@color/text_primary"
+            android:textSize="14sp" />
 
         <TextView
             android:id="@+id/traffic"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
+            android:layout_marginTop="14dp"
+            android:fontFamily="monospace"
             android:text="@string/traffic_fmt"
-            android:textColor="@color/text_secondary"
-            android:textSize="14sp" />
+            android:textColor="@color/accent"
+            android:textSize="13sp" />
 
-        <Button
-            android:id="@+id/miuiHint"
-            style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="@string/miui_button"
-            android:textColor="@color/text_secondary" />
-
-        <Button
-            android:id="@+id/copyReport"
-            style="?attr/materialButtonOutlinedStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="@string/copy_report"
-            android:textColor="@color/text_secondary" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:text="@string/logs_label"
-            android:textColor="@color/text_secondary"
-            android:textSize="14sp" />
-
-        <HorizontalScrollView
+        <!-- мелкие действия в ряд -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:background="@drawable/log_bg">
+            android:layout_marginTop="12dp"
+            android:orientation="horizontal">
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/copyReport"
+                android:layout_width="0dp"
+                android:layout_height="44dp"
+                android:layout_weight="1"
+                android:background="@drawable/button_small_bg"
+                android:drawableStart="@drawable/ic_copy"
+                android:drawablePadding="8dp"
+                android:drawableTint="@color/text_secondary"
+                android:ellipsize="end"
+                android:fontFamily="monospace"
+                android:gravity="center"
+                android:paddingHorizontal="10dp"
+                android:singleLine="true"
+                android:text="@string/copy_report"
+                android:textAllCaps="false"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/miuiHint"
+                android:layout_width="0dp"
+                android:layout_height="44dp"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:background="@drawable/button_small_bg"
+                android:drawableStart="@drawable/ic_info"
+                android:drawablePadding="8dp"
+                android:drawableTint="@color/text_secondary"
+                android:ellipsize="end"
+                android:fontFamily="monospace"
+                android:gravity="center"
+                android:paddingHorizontal="10dp"
+                android:singleLine="true"
+                android:text="@string/miui_button"
+                android:textAllCaps="false"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- терминальное окошко журнала: компактное, скроллится внутри -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:background="@drawable/log_bg"
+            android:orientation="vertical">
 
             <TextView
-                android:id="@+id/log"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:fontFamily="monospace"
-                android:padding="12dp"
-                android:text="@string/log_empty"
-                android:textColor="@color/text_secondary"
+                android:paddingHorizontal="12dp"
+                android:paddingTop="10dp"
+                android:text="@string/journal_title"
+                android:textColor="@color/accent_dim"
                 android:textSize="11sp" />
-        </HorizontalScrollView>
+
+            <ScrollView
+                android:id="@+id/logScroll"
+                android:layout_width="match_parent"
+                android:layout_height="170dp"
+                android:fadeScrollbars="true"
+                android:paddingHorizontal="12dp"
+                android:paddingBottom="10dp"
+                android:paddingTop="6dp"
+                android:scrollbarThumbVertical="@color/accent_dim"
+                android:scrollbars="vertical">
+
+                <TextView
+                    android:id="@+id/log"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:lineSpacingExtra="1dp"
+                    android:text="@string/log_empty"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="10sp" />
+            </ScrollView>
+        </LinearLayout>
     </LinearLayout>
 </ScrollView>

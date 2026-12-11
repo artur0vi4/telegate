@@ -11,8 +11,8 @@ android {
         applicationId = "io.github.artur0vi4.telegate"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.1.3"
+        versionCode = 13
+        versionName = "1.2.0"
     }
 
     signingConfigs {
