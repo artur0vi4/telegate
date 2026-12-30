@@ -1,0 +1,51 @@
+<svg viewBox="0 0 240 240" xmlns="http://www.w3.org/2000/svg" width="240" height="240">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0C1030"/>
+      <stop offset=".55" stop-color="#070A20"/>
+      <stop offset="1" stop-color="#050612"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx=".22" cy=".16" r=".62">
+      <stop offset="0" stop-color="#00F0FF" stop-opacity=".30"/>
+      <stop offset="1" stop-color="#00F0FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx=".82" cy=".88" r=".62">
+      <stop offset="0" stop-color="#FF2BD6" stop-opacity=".26"/>
+      <stop offset="1" stop-color="#FF2BD6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="neon" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#C9FBFF"/>
+      <stop offset=".38" stop-color="#00F0FF"/>
+      <stop offset=".78" stop-color="#7B5CFF"/>
+      <stop offset="1" stop-color="#FF2BD6"/>
+    </linearGradient>
+    <linearGradient id="plane" x1=".1" y1=".1" x2=".9" y2=".9">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset=".45" stop-color="#C9FBFF"/>
+      <stop offset="1" stop-color="#7FF6FF"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#00F0FF"/>
+      <stop offset=".6" stop-color="#7B5CFF"/>
+      <stop offset="1" stop-color="#FF2BD6"/>
+    </linearGradient>
+    <clipPath id="clip"><rect width="240" height="240" rx="54"/></clipPath>
+  </defs>
+<g clip-path="url(#clip)"><rect width="240" height="240" fill="url(#bg)"/><rect width="240" height="240" fill="url(#glow1)"/><rect width="240" height="240" fill="url(#glow2)"/>
+    <g fill="none" stroke="#00F0FF" stroke-opacity=".15" stroke-width="1">
+      <path d="M120 176 L24 240 M120 176 L72 240 M120 176 L120 240 M120 176 L168 240 M120 176 L216 240"/>
+    </g>
+    <g fill="none" stroke="#FF2BD6" stroke-opacity=".13" stroke-width="1">
+      <path d="M0 190 H240 M0 206 H240 M0 224 H240"/>
+    </g>
+
+    <g fill="none" stroke-linecap="round">
+      <path d="M58 182 m-136 0 a136 136 0 0 1 136 -136" stroke="url(#neon)" stroke-opacity=".35" stroke-width="9"/>
+      <path d="M58 182 m-96 0 a96 96 0 0 1 96 -96" stroke="url(#neon)" stroke-opacity=".6" stroke-width="11"/>
+      <path d="M58 182 m-56 0 a56 56 0 0 1 56 -56" stroke="url(#neon)" stroke-width="13"/>
+    </g>
+    <rect x="47" y="171" width="22" height="22" fill="#00F0FF" transform="rotate(45 58 182)"/>
+    <path d="M-42 6 L46 -40 L10 40 L4 12 Z" fill="#FF2BD6" fill-opacity=".5" transform="translate(148.6 107.6) rotate(-8) scale(1.08)"/><path d="M-42 6 L46 -40 L10 40 L4 12 Z" fill="#7B5CFF" fill-opacity=".6" transform="translate(143.4 104.4) rotate(-8) scale(1.08)"/><g transform="translate(146 106) rotate(-8) scale(1.08)"><path d="M-42 6 L46 -40 L10 40 L4 12 Z" fill="url(#plane)"/><path d="M4 12 L10 40 L24 -2 Z" fill="url(#fold)"/><path d="M-42 6 L24 -2 L4 12 Z" fill="#7FF6FF" fill-opacity=".7"/></g>
+    <path d="M22 44 V22 H44" fill="none" stroke="#00F0FF" stroke-width="3"/>
+    <path d="M218 196 V218 H196" fill="none" stroke="#FF2BD6" stroke-width="3"/>
+    </g></svg>

@@ -3,6 +3,7 @@ name: Build Windows exe
 on:
   workflow_dispatch:
   push:
+    branches: [main]
     tags: ["v*"]
 
 permissions:
@@ -16,24 +17,35 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Install dependencies
-        run: python -m pip install --upgrade pyinstaller -r requirements.txt
+        run: python -m pip install -r requirements-build.txt
+
+      - name: Generate icon assets
+        run: python tools/make_icon.py
 
       - name: Build TeleGate.exe
-        run: >
-          python -m PyInstaller --onefile --windowed
-          --name TeleGate --icon app_icon.ico --add-data "app_icon.ico;." app.py
+        run: python -m PyInstaller --noconfirm --clean telegate.spec
+
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash dist/TeleGate.exe -Algorithm SHA256).Hash.ToLower()
+          "$h  TeleGate.exe" | Out-File -Encoding ascii dist/TeleGate.exe.sha256
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: TeleGate-windows
-          path: dist/TeleGate.exe
+          path: |
+            dist/TeleGate.exe
+            dist/TeleGate.exe.sha256
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/TeleGate.exe
+          files: |
+            dist/TeleGate.exe
+            dist/TeleGate.exe.sha256

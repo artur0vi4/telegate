@@ -1,7 +1,21 @@
+# Python
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Сборка
 build/
 dist/
-*.spec
-.DS_Store
-Thumbs.db
+*.spec.bak
+
+# Локальные бинарники и архивы (релизы — в GitHub Releases)
+TeleGate.exe
+TelegateA-*.apk
+Арх/
+
+# Логи и служебные файлы
+*.log
+*.old.log
+*.exe.app.txt

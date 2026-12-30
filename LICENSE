@@ -1,6 +1,7 @@
 MIT License
 
-Copyright (c) 2026 TELEGATE contributors
+Copyright (c) 2026 TeleGate contributors
+Copyright (c) 2025-2026 censorliber (engine derived from Zapret GUI telegram_proxy)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,10 +20,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-Фактура гайда внутри приложения — конспект по мотивам wiki zapret.moe
-(MIT), каждая вкладка содержит ссылку на полную версию страницы.
-Команды установок принадлежат соответствующим проектам: 9seconds/mtg (MIT),
-alexbers/mtprotoproxy, seriyps/mtproto_proxy, telemt/telemt.
